@@ -10,7 +10,7 @@
           </el-menu>
         </nav>
         <div class="module-header-end">
-          <ModuleTitle class="compact-module-title" :icon="DataAnalysis" title-id="page-title">{{ t('title') }}</ModuleTitle>
+          <ModuleTitle class="compact-module-title" :icon="DataAnalysis" title-id="page-title">{{ t('moduleTitle') }}</ModuleTitle>
           <div v-if="standaloneExcel" class="header-actions">
             <el-select
               v-model="language"

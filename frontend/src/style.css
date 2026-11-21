@@ -320,8 +320,6 @@ dd { margin: 8px 0 0; font-weight: 600; line-height: 1.6; overflow-wrap: anywher
 .module-header > .function-nav{margin:0;border:0}
 .module-header-end{display:flex;align-items:center;gap:16px}
 .module-header .compact-module-title{flex:none;gap:8px}
-.module-header .compact-module-title .module-title-icon{flex-basis:20px;font-size:20px}
-.module-header .compact-module-title h1{font-size:20px}
 @media(max-width:680px){
   .module-header{flex-direction:column;align-items:stretch;gap:0;margin-bottom:16px}
   .module-header > .compact-module-title,.module-header-end{order:-1;align-self:flex-end}

@@ -8,7 +8,7 @@
           <el-menu-item index="storage"><el-icon aria-hidden="true"><Setting /></el-icon>保存设置</el-menu-item>
         </el-menu>
       </nav>
-      <ModuleTitle class="compact-module-title" :icon="Collection">邮件收款匹配</ModuleTitle>
+      <ModuleTitle class="compact-module-title" :icon="Collection">{{ $platformText('邮件收款') }}</ModuleTitle>
     </header>
 
     <ReceiptMatching v-show="section === 'receipts'" ref="receiptMatching" :active="section === 'receipts'" @open-mail="openMatchedMail" />
