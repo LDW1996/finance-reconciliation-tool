@@ -37,6 +37,7 @@ export interface ProfitCenterCheck {
   delta: number
   pass: boolean
   note: string
+  unverified?: boolean
 }
 
 export interface ProfitCenterDiff {
@@ -74,7 +75,7 @@ export const profitCenterApi = {
   },
   deleteTemplate: async (key: string) =>
     (await client.delete<{ templates: ProfitCenterTemplateSlot[] }>(`/templates/${encodeURIComponent(key)}`)).data.templates,
-  run: async (files: File[], month: string, execSalaries: Record<string, number>) => {
+  run: async (files: File[], month: string, execSalaries: Record<string, { month: number | null; accum: number | null; prev_accum: number | null }>) => {
     const form = new FormData()
     for (const file of files) form.append('files', file)
     form.append('month', month)

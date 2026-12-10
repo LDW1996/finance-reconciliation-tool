@@ -11,7 +11,7 @@ from app.profit_center.config import REGIONS, config_payload, month_col
 from app.profit_center.engine import (
     ProfitCenterError, _zip_parts, build_external_link_xml, build_provenance_xlsx,
     build_verify_report, build_zip, classify, external_link_map,
-    indonesia_values, inject_external_link, parse_month,
+    indonesia_values, inject_external_link, normalize_exec_salaries, parse_month,
 )
 from app.profit_center.engine import RegionResult
 
@@ -93,10 +93,11 @@ def _indonesia_bytes():
         "C4": 14403763490, "D4": 131810768747,
         "C20": 12048544197, "D20": 117728414527,
         "C32": 201855065, "D32": 2075816155,
+        "F4": 9000000000, "F20": 7000000000,   # 2025 同期累计收入/成本
     }.items():
         pl[coord] = value
     mg = wb.create_sheet("管理费用表-考核")
-    mg["D5"], mg["E5"] = 756245506, 5496258540
+    mg["D5"], mg["E5"], mg["G5"] = 756245506, 5496258540, 4800000000
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -110,6 +111,9 @@ def test_indonesia_values_uses_assessment_sheets():
     assert values["net_delta_accum"] == 2218435893
     assert values["gross_month"] == 2355219293
     assert values["mgmt_accum"] == 5496258540
+    # 2025 同期累计基准（SOP V2.1 §03/§05）
+    assert values["gross_2025_accum"] == 2000000000
+    assert values["mgmt_2025_accum"] == 4800000000
 
 
 def test_indonesia_values_rejects_wrong_sheets():
@@ -203,6 +207,27 @@ def test_build_zip_contains_only_formula_workbooks_and_reports():
     }
 
 
+def test_normalize_exec_salaries_three_bases_no_reuse():
+    # 新三口径结构逐口径保留
+    out = normalize_exec_salaries({
+        "batam": {"month": 1, "accum": "2,000", "prev_accum": 3},
+    })
+    assert out == {"batam": {"month": 1.0, "accum": 2000.0, "prev_accum": 3.0}}
+    # 旧扁平格式只填当月，累计/同期留空，绝不复用当月金额
+    flat = normalize_exec_salaries({"jakarta": 123})
+    assert flat == {
+        "jakarta": {"month": 123.0, "accum": None, "prev_accum": None}
+    }
+    assert flat["jakarta"]["accum"] != flat["jakarta"]["month"]
+
+
+def test_build_zip_includes_reconciliation_when_provided():
+    result = RegionResult(key="batam", label="物流巴淡", data=b"PK-fake")
+    data = build_zip("2026-08", [result], [], [], [], recon_bytes=b"RECON-FAKE")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.read("集团考核对账表.xlsx") == b"RECON-FAKE"
+
+
 def test_verify_report_marks_explained_differences():
     checks = [
         {"name": "净利润-2026", "scope": "当月", "sum": 1.0,
@@ -213,7 +238,10 @@ def test_verify_report_marks_explained_differences():
     report = build_verify_report(checks, "2026-08")
     assert "| 净利润-2026 | 当月 |" in report
     assert "| 毛利润 | 当月 |" in report
-    assert "口径差异不调平" in report
+    assert "口径差异不调平" in report  # 自定义 note 原样保留
+    # SOP V2.1：不得用外包整行代替高管工资
+    assert "技术及外包服务支出" in report
+    assert "严禁复用" in report
     assert "不调平" in report
 
 

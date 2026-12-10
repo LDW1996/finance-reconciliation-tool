@@ -198,8 +198,16 @@ def _prune_locked(now: float) -> None:
         _jobs.pop(oldest, None)
 
 
-def parse_exec_salaries(raw: str | None) -> dict[str, float]:
-    """前端把高管工资字典序列化成 JSON 字符串放在 form 里。"""
+_SALARY_KEYS = ("month", "accum", "prev_accum")
+
+
+def parse_exec_salaries(raw: str | None) -> dict:
+    """前端把高管工资序列化成 JSON 字符串放在 form 里。
+
+    新格式（三口径，SOP V2.1 §03）：
+        {"batam": {"month": 133109913, "accum": ..., "prev_accum": ...}}
+    旧扁平格式 ``{"batam": 金额}`` 仍兼容，视为仅当月口径。
+    """
     if not raw:
         return {}
     try:
@@ -207,18 +215,33 @@ def parse_exec_salaries(raw: str | None) -> dict[str, float]:
     except (TypeError, ValueError) as exc:
         raise ProfitCenterError("高管工资参数不是合法 JSON") from exc
     if not isinstance(value, dict):
-        raise ProfitCenterError("高管工资参数应为 {\"地区 key\": 金额} 对象")
-    out: dict[str, float] = {}
-    for key, amount in value.items():
+        raise ProfitCenterError("高管工资参数应为 {\"地区 key\": 金额或口径对象} 对象")
+
+    def number(key: str, amount) -> float | None:
         if amount is None or amount == "":
-            continue
+            return None
         try:
-            number = float(str(amount).replace(",", "").strip())
+            n = float(str(amount).replace(",", "").strip())
         except (TypeError, ValueError) as exc:
             raise ProfitCenterError(f"高管工资「{key}」不是数字：{amount}") from exc
-        if number < 0:
+        if n < 0:
             raise ProfitCenterError(f"高管工资「{key}」不能为负数")
-        out[str(key)] = number
+        return n
+
+    out: dict = {}
+    for key, amount in value.items():
+        if isinstance(amount, dict):
+            unknown = set(amount) - set(_SALARY_KEYS)
+            if unknown:
+                raise ProfitCenterError(
+                    f"高管工资「{key}」含未知口径：{'、'.join(sorted(unknown))}"
+                )
+            out[str(key)] = {k: number(f"{key}.{k}", amount.get(k)) for k in _SALARY_KEYS}
+        else:
+            # 旧扁平格式：只填当月，其余留空，不复用
+            out[str(key)] = {
+                "month": number(str(key), amount), "accum": None, "prev_accum": None
+            }
     return out
 
 

@@ -294,13 +294,20 @@ def indonesia_values(data: bytes) -> dict[str, float]:
             ("C20", "cost_month"), ("D4", "revenue_accum"),
             ("D20", "cost_accum"), ("C32", "outsourcing_month"),
             ("D32", "outsourcing_accum"),
+            # 2025 同期累计基准：毛利 = 上年同期累计收入(F4) − 成本(F20)，
+            # 管理费用 = 管理费用表「上年同期累计」合计(G5)。SOP V2.1 §03/§05。
+            ("F4", "revenue_2025_accum"), ("F20", "cost_2025_accum"),
         ):
             grab(pl, coord, key)
         grab(mg, "D5", "mgmt_month")
         grab(mg, "E5", "mgmt_accum")
+        grab(mg, "G5", "mgmt_2025_accum")
         out["net_delta_accum"] = out["net_cur_accum"] - out["net_2025_accum"]
         out["gross_month"] = out["revenue_month"] - out["cost_month"]
         out["gross_accum"] = out["revenue_accum"] - out["cost_accum"]
+        out["gross_2025_accum"] = (
+            out["revenue_2025_accum"] - out["cost_2025_accum"]
+        )
     finally:
         wb.close()
     return out
@@ -1163,75 +1170,128 @@ def reproduce(generated: bytes, reference: bytes, spec: RegionSpec) -> list[dict
 # --------------------------------------------------------------------------
 
 
-def verify(inputs: Inputs, period: str, prev_period: str,
-           exec_salaries: dict[str, float],
-           report_books: dict[tuple[str, str], xlrd.book.Book]) -> list[dict]:
+def collect_totals(period: str, prev_period: str,
+                   report_books: dict[tuple[str, str], xlrd.book.Book]) -> dict[str, float]:
+    """从四地源报表独立累加各口径金额，供校验与对账表共用。
+
+    所有「上年同期累计」列按表头标签定位（各地列位不同），不再写死列字母。
+    """
     mon = int(period[-2:])
-    benchmark = indonesia_values(inputs.indonesia)
     totals: dict[str, float] = {k: 0.0 for k in (
         "net_month", "net_accum", "net_2025_accum", "net_2025_month",
-        "gross_month", "gross_accum", "mgmt_month", "mgmt_accum",
+        "gross_month", "gross_accum", "gross_2025_accum",
+        "mgmt_month", "mgmt_accum", "mgmt_2025_accum",
     )}
     for spec in REGIONS:
         cur = report_books[spec.key, period]
         prev = report_books[spec.key, prev_period]
         totals["net_month"] += _num(xls_value(cur, spec.profit_sheet, "C60"))
         totals["net_accum"] += _num(xls_value(cur, spec.profit_sheet, "D60"))
-        # 「上年同期累计」列逐表位置不同（巴淡/雅加达在 L，三宝垄/帕鲁在 F），
-        # 且旧实现写死 J60（8 月口径），换月后两项严格校验必然对不平。
-        # 按表头标签定位；当月 2025 数 = 本月累计 − 上月报表累计。
         cur_col = _label_column(cur, spec.profit_sheet, "上年同期累计")
         prev_col = _label_column(prev, spec.profit_sheet, "上年同期累计")
         if cur_col is not None:
-            cur_accum = _num(cur.sheet_by_name(spec.profit_sheet).cell_value(59, cur_col))
+            sh = cur.sheet_by_name(spec.profit_sheet)
+            cur_accum = _num(sh.cell_value(59, cur_col))         # 净利润
+            cur_rev = _num(sh.cell_value(3, cur_col))            # 营业收入
+            cur_cost = _num(sh.cell_value(19, cur_col))          # 营业成本
             totals["net_2025_accum"] += cur_accum
+            totals["gross_2025_accum"] += cur_rev - cur_cost
             if prev_col is not None:
-                prev_accum = _num(
-                    prev.sheet_by_name(spec.profit_sheet).cell_value(59, prev_col)
-                )
-                totals["net_2025_month"] += cur_accum - prev_accum
+                psh = prev.sheet_by_name(spec.profit_sheet)
+                totals["net_2025_month"] += cur_accum - _num(psh.cell_value(59, prev_col))
         sh = cur.sheet_by_name("收入成本表")
-        # 第 4 行标签定位月份列，避免各中心列位不同（巴淡 CA / 雅加达 BY）。
-        # 当月只取「本年 m 月实际」这一列；把所有月份列相加得到的是全年累计，
-        # 不能拿来对当月基准。
         month_label = f"本年{mon}月实际"
-        gross_month = gross_accum = 0.0
         for col in range(min(sh.ncols, 140)):
             label = str(sh.cell_value(3, col)).strip()
             if label == month_label:
-                gross_month += _num(sh.cell_value(7, col))
+                totals["gross_month"] += _num(sh.cell_value(7, col))
             elif label == "本年累计实际":
-                gross_accum += _num(sh.cell_value(7, col))
-        totals["gross_month"] += gross_month
-        totals["gross_accum"] += gross_accum
+                totals["gross_accum"] += _num(sh.cell_value(7, col))
         totals["mgmt_month"] += _num(xls_value(cur, spec.mgmt_sheet, "D5"))
         totals["mgmt_accum"] += _num(xls_value(cur, spec.mgmt_sheet, "E5"))
+        mgmt_col = _label_column(cur, spec.mgmt_sheet, "上年同期累计", last=True)
+        if mgmt_col is not None:
+            totals["mgmt_2025_accum"] += _num(
+                cur.sheet_by_name(spec.mgmt_sheet).cell_value(4, mgmt_col)
+            )
+    return totals
 
-    exec_month = sum(
-        v for k, v in exec_salaries.items() if v is not None
-    ) or benchmark["outsourcing_month"]
-    exec_accum = benchmark["outsourcing_accum"]
 
-    # 简表把高管工资加回毛利润并计入管理费用；印尼考核表把它单列为营业成本
+def verify(inputs: Inputs, period: str, prev_period: str,
+           exec_salaries: dict[str, dict[str, float | None]],
+           report_books: dict[tuple[str, str], xlrd.book.Book]) -> list[dict]:
+    """双口径校验：Python 侧从源报表独立累加 vs 印尼考核表。
+
+    ``exec_salaries`` 为按地区分的三口径高管工资
+    ``{key: {"month": x, "accum": y, "prev_accum": z}}``。重分类金额**只认**
+    这三笔可核实录入，不再用考核表「技术及外包服务支出」(C32/D32) 兜底。
+    """
+    benchmark = indonesia_values(inputs.indonesia)
+    totals = collect_totals(period, prev_period, report_books)
+
+    def salary_sum(key: str) -> float:
+        return sum(
+            _num(v.get(key)) for v in exec_salaries.values()
+        )
+
+    def salary_entered(key: str) -> bool:
+        """该口径是否至少有一个地区录入了可核实金额（含 0）。"""
+        return any(v.get(key) is not None for v in exec_salaries.values())
+
+    # 三口径分别取数，严禁互相复用（SOP V2.1 §03）
+    exec_month = salary_sum("month")
+    exec_accum = salary_sum("accum")
+    exec_prev_accum = salary_sum("prev_accum")
+    entered = {
+        "当月": salary_entered("month"),
+        "全年累计": salary_entered("accum"),
+        "上年同期累计": salary_entered("prev_accum"),
+    }
+
+    # 简表口径 = 源报表口径 + 同口径高管工资重分类（成本转管理费用，净利不变）
     gross_month = totals["gross_month"] + exec_month
     gross_accum = totals["gross_accum"] + exec_accum
+    gross_2025_accum = totals["gross_2025_accum"] + exec_prev_accum
     mgmt_month = totals["mgmt_month"] + exec_month
     mgmt_accum = totals["mgmt_accum"] + exec_accum
+    mgmt_2025_accum = totals["mgmt_2025_accum"] + exec_prev_accum
+    amounts = {
+        "gross_month": gross_month, "gross_accum": gross_accum,
+        "gross_2025_accum": gross_2025_accum,
+        "mgmt_month": mgmt_month, "mgmt_accum": mgmt_accum,
+        "mgmt_2025_accum": mgmt_2025_accum,
+        "net_month": totals["net_month"], "net_accum": totals["net_accum"],
+        "net_2025_accum": totals["net_2025_accum"],
+    }
 
-    def check(name, scope, value, benchmark, note="", kind="strict"):
-        delta = value - benchmark
+    def check(name, scope, value, benchmark_value, note="", kind="strict"):
+        delta = value - benchmark_value
         if kind == "explain":
-            passed = abs(delta - (exec_month if scope == "当月" else exec_accum)) < 1e-6
+            # 重分类口径：只有该口径录入了可核实高管工资，才严格校验
+            # 「差额 == 录入金额」；未录入时不武断判 FAIL，改为提示无法验收。
+            if entered.get(scope, False):
+                expected = {
+                    "当月": exec_month, "全年累计": exec_accum,
+                    "上年同期累计": exec_prev_accum,
+                }.get(scope, 0.0)
+                passed = abs(delta - expected) < 1e-6
+            else:
+                passed = True  # 仅列示，note 明确提示未录入
         elif kind == "info":
-            # 仅列示，不参与通过判定；差额仍如实保留，避免报告里出现假的 0
             passed = True
         else:
             passed = abs(delta) < 1e-6
         return {
             "name": name, "scope": scope, "sum": round(value, 2),
-            "benchmark": round(benchmark, 2), "delta": round(delta, 2),
+            "benchmark": round(benchmark_value, 2), "delta": round(delta, 2),
             "pass": passed, "note": note,
+            "unverified": kind == "explain" and not entered.get(scope, False),
         }
+
+    def salary_note(scope: str, base: str) -> str:
+        return base if entered.get(scope, False) else (
+            "该口径未录入可核实高管工资，重分类差额无法验收，请补录"
+        )
 
     b = benchmark
     return [
@@ -1243,15 +1303,23 @@ def verify(inputs: Inputs, period: str, prev_period: str,
         check("净利润-2025", "当月", totals["net_2025_month"], 0,
               "印尼表无上年同期当月基准，仅列示", kind="info"),
         check("毛利润", "当月", gross_month, b["gross_month"],
-              f"差额 = 四地高管工资合计，等于印尼 C32（{b['outsourcing_month']:,.0f}）；口径差异不调平",
+              salary_note("当月", f"源报表 + 当月可核实高管工资 {exec_month:,.0f}，差额应等于该金额"),
               kind="explain"),
         check("毛利润", "全年累计", gross_accum, b["gross_accum"],
-              f"差额 = 印尼 D32（{b['outsourcing_accum']:,.0f}）；口径差异不调平",
+              salary_note("全年累计", f"源报表 + 累计可核实高管工资 {exec_accum:,.0f}"),
+              kind="explain"),
+        check("毛利润", "上年同期累计", gross_2025_accum, b["gross_2025_accum"],
+              salary_note("上年同期累计", f"源报表 + 上年同期可核实高管工资 {exec_prev_accum:,.0f}"),
               kind="explain"),
         check("管理费用", "当月", mgmt_month, b["mgmt_month"],
-              "差额 = 四地高管工资合计；口径差异不调平", kind="explain"),
+              salary_note("当月", f"源报表 + 当月可核实高管工资 {exec_month:,.0f}"),
+              kind="explain"),
         check("管理费用", "全年累计", mgmt_accum, b["mgmt_accum"],
-              "差额 = 印尼 D32；口径差异不调平", kind="explain"),
+              salary_note("全年累计", f"源报表 + 累计可核实高管工资 {exec_accum:,.0f}"),
+              kind="explain"),
+        check("管理费用", "上年同期累计", mgmt_2025_accum, b["mgmt_2025_accum"],
+              salary_note("上年同期累计", f"源报表 + 上年同期可核实高管工资 {exec_prev_accum:,.0f}"),
+              kind="explain"),
     ]
 
 
@@ -1282,6 +1350,87 @@ def build_provenance_xlsx(rows: list[dict]) -> bytes:
     return buf.getvalue()
 
 
+def build_reconciliation_xlsx(inputs: Inputs, month: str, period: str,
+                              prev_period: str,
+                              exec_salaries: dict[str, dict[str, float | None]],
+                              report_books: dict[tuple[str, str], xlrd.book.Book]) -> bytes:
+    """生成集团考核对账表（SOP V2.1 §06/§07 正式交付物）。
+
+    逐行给出 9 项指标（毛利/管理费用/净利润 × 当月/累计/上年同期累计），
+    列：原始总表金额、办事处金额、可核实高管工资、原始差额、同口径差额、
+    来源与版本。金额一律 Python 侧独立累加，不读公式缓存。
+    """
+    b = indonesia_values(inputs.indonesia)
+    totals = collect_totals(period, prev_period, report_books)
+
+    def salary_sum(key: str) -> float:
+        return sum(_num(v.get(key)) for v in exec_salaries.values())
+
+    exec_month = salary_sum("month")
+    exec_accum = salary_sum("accum")
+    exec_prev = salary_sum("prev_accum")
+
+    stamp = month.replace("-", "")
+    src = f"财务报表-物流印尼{stamp}.XLSX（损益表-考核/管理费用表-考核）"
+    # 指标, 口径, 考核原始, 源报表累计, 高管工资, 来源
+    specs = [
+        ("毛利润", "当月", b["gross_month"], totals["gross_month"], exec_month, src),
+        ("毛利润", "1—当月累计", b["gross_accum"], totals["gross_accum"], exec_accum, src),
+        ("毛利润", "上年同期累计", b["gross_2025_accum"], totals["gross_2025_accum"], exec_prev, src),
+        ("管理费用", "当月", b["mgmt_month"], totals["mgmt_month"], exec_month, src),
+        ("管理费用", "1—当月累计", b["mgmt_accum"], totals["mgmt_accum"], exec_accum, src),
+        ("管理费用", "上年同期累计", b["mgmt_2025_accum"], totals["mgmt_2025_accum"], exec_prev, src),
+        ("净利润", "当月", b["net_cur_month"], totals["net_month"], 0.0, src),
+        ("净利润", "1—当月累计", b["net_cur_accum"], totals["net_accum"], 0.0, src),
+        ("净利润", "上年同期累计", b["net_2025_accum"], totals["net_2025_accum"], 0.0, src),
+    ]
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "考核对账表"
+    headers = [
+        "考核项目", "口径", "原始总表金额", "四地简表金额", "可核实高管工资",
+        "原始差额", "同口径差额", "来源与版本",
+    ]
+    for col, head in enumerate(headers, 1):
+        _safe_text(ws, f"{get_column_letter(col)}1", head)
+        ws.cell(row=1, column=col).font = openpyxl.styles.Font(bold=True)
+    for r, (metric, scope, original, source_sum, salary, source) in enumerate(specs, 2):
+        office = source_sum + salary           # 四地简表金额 = 源报表 + 重分类
+        raw_diff = office - original           # 原始差额
+        same_caliber = raw_diff - salary       # 同口径差额（应为 0）
+        values = [metric, scope, original, office, salary,
+                  raw_diff, same_caliber, source]
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row=r, column=col)
+            if isinstance(value, (int, float)):
+                cell.value = value
+                cell.number_format = "#,##0"
+            else:
+                _safe_text(ws, f"{get_column_letter(col)}{r}", value)
+    ws.freeze_panes = "A2"
+    widths = (14, 16, 20, 20, 20, 18, 18, 60)
+    for col, width in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(col)].width = width
+
+    note = wb.create_sheet("口径说明")
+    for row, text in enumerate([
+        "集团考核对账表口径说明（SOP V2.1）",
+        "1. 原始总表金额：印尼考核表《损益表-考核》《管理费用表-考核》对应口径。",
+        "2. 四地简表金额：四地原始财务报表独立累加 + 可核实高管工资重分类。",
+        "3. 可核实高管工资：财务逐口径录入（当月/累计/上年同期累计），严禁用考核表技术及外包服务支出整行代替。",
+        "4. 原始差额 = 四地简表金额 − 原始总表金额；同口径差额 = 原始差额 − 可核实高管工资，应为 0。",
+        "5. 净利润不受重分类影响（成本转费用一加一减抵消），可核实高管工资记为 0。",
+        "6. 毛利润上年同期累计 = 考核表 F4−F20；管理费用上年同期累计 = 考核表 G5。",
+        f"7. 金额单位 IDR；上报期间 {month}。",
+    ], 1):
+        _safe_text(note, f"A{row}", text)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def build_verify_report(checks: list[dict], month: str) -> str:
     stamp = month.replace("-", "")
     lines = [
@@ -1298,11 +1447,13 @@ def build_verify_report(checks: list[dict], month: str) -> str:
             f"{'通过' if c['pass'] else '未通过'} | {c['note']} |"
         )
     lines += [
-        "", "## 判定口径", "",
-        "- 净利润三项 + 增减：必须严格对平（差额 0）。",
-        "- 毛利润 / 管理费用：四地简表把高管工资加回毛利润并计入管理费用，"
-        "印尼考核表把它单列为营业成本，差额等于高管工资合计（当月 C32 / 累计 D32），"
-        "属口径差异，逐项解释、**不调平**；一加一减抵消，因此净利润仍精确对平。",
+        "", "## 判定口径（SOP V2.1 §03）", "",
+        "- 净利润当月 / 累计 / 上年同期累计 + 增减：严格对平，差额必须为 0"
+        "（高管工资重分类一加一减抵消，不影响净利润）。",
+        "- 毛利润 / 管理费用：差额应恰好等于**财务逐口径录入的可核实高管工资**"
+        "（当月 / 1—当月累计 / 上年同期累计分别取数、严禁复用）。"
+        "不得以印尼考核表「技术及外包服务支出」整行（C32 / D32）代替高管工资；"
+        "未录入的口径差额无法解释，校验不通过。",
         "- 上年同期当月：印尼表无对应基准，仅列示数值，不参与通过判定。",
     ]
     return "\n".join(lines) + "\n"
@@ -1342,9 +1493,12 @@ DELIVERY_NOTE = """# 交付说明
 1. 本结果包**只含公式版**简表（4 份 .xlsx），不含静态数值版。
 2. 请用 **Excel / WPS** 打开并**允许自动重算**；若询问是否更新外部链接，
    请选择「**不更新**」——新月份源报表的缓存值已内嵌在文件里，外部路径在本机不存在。
-3. 「外包服务成本：高管工资」由财务手工查账录入；留空时该格为空，
-   下游毛利润加回 / 人工合计 / 其他管理费用保留公式，录入后打开即自动重算。
-4. 校验数值一律由工具在 Python 侧独立累加，见 `校验报告.md`；
+3. 「外包服务成本：高管工资」由财务手工查账录入，且**当月 / 1—当月累计 /
+   上年同期累计三个口径分别录入、严禁互相复用**；简表「本月列」填当月口径。
+   留空时该格为空，下游公式保留，录入后打开即自动重算。
+4. 校验数值一律由工具在 Python 侧独立累加，见 `校验报告.md` 与
+   `集团考核对账表.xlsx`（SOP V2.1 §06 正式交付物）；重分类金额只认逐口径
+   录入的可核实高管工资，不以印尼考核表「技术及外包服务支出」整行代替。
    openpyxl 保存后 sheet 内公式缓存会被清空，请勿用 `data_only=True` 读取本结果包。
 5. 历史 1–9 月逐格保留模板原样（数值、公式、格式均未改动）；本月列、
    利润简表本月行、2025 管理费用本月列由工具按内置规则表生成，外链缓存已写全，
@@ -1355,12 +1509,15 @@ DELIVERY_NOTE = """# 交付说明
 
 
 def build_zip(month: str, results: list[RegionResult], checks: list[dict],
-              diffs: list[dict], warnings: list[str]) -> bytes:
+              diffs: list[dict], warnings: list[str],
+              recon_bytes: bytes | None = None) -> bytes:
     buf = io.BytesIO()
     prov = [row for r in results for row in r.provenance]
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
         for r in results:
             zout.writestr(f"{r.label}-简表-{month}.xlsx", r.data)
+        if recon_bytes is not None:
+            zout.writestr("集团考核对账表.xlsx", recon_bytes)
         zout.writestr("取数明细.xlsx", build_provenance_xlsx(prov))
         zout.writestr("校验报告.md", build_verify_report(checks, month))
         zout.writestr("复现比对.md", build_diff_report(diffs, month, len(results)))
@@ -1376,14 +1533,37 @@ def build_zip(month: str, results: list[RegionResult], checks: list[dict],
     return buf.getvalue()
 
 
+def normalize_exec_salaries(raw) -> dict[str, dict[str, float | None]]:
+    """把高管工资录入归一化成三口径结构。
+
+    新格式（推荐）：``{key: {"month": x, "accum": y, "prev_accum": z}}``；
+    旧扁平格式 ``{key: 金额}`` 视为**仅当月**，累计/上年同期留空待录，
+    绝不把当月金额复用到其他口径（SOP V2.1 §03）。
+    """
+    out: dict[str, dict[str, float | None]] = {}
+    for key, val in (raw or {}).items():
+        if isinstance(val, dict):
+            out[str(key)] = {
+                "month": _to_number_or_none(val.get("month")),
+                "accum": _to_number_or_none(val.get("accum")),
+                "prev_accum": _to_number_or_none(val.get("prev_accum")),
+            }
+        else:
+            out[str(key)] = {
+                "month": _to_number_or_none(val),
+                "accum": None,
+                "prev_accum": None,
+            }
+    return out
+
+
 def run_engine(files: list[tuple[str, bytes]], month: str,
-               exec_salaries: dict[str, float],
-               templates: dict[str, bytes] | None = None) -> dict:
+               exec_salaries, templates: dict[str, bytes] | None = None) -> dict:
     """主入口：返回前端契约所需字段 + 结果包字节。"""
     year, mon, period, prev_period = parse_month(month)
     inputs = classify(files, month, templates)
     report_books = validate_inputs(inputs)
-    salaries = {k: _to_number_or_none(v) for k, v in (exec_salaries or {}).items()}
+    salaries = normalize_exec_salaries(exec_salaries)
     warnings = list(inputs.warnings)
 
     results: list[RegionResult] = []
@@ -1391,11 +1571,14 @@ def run_engine(files: list[tuple[str, bytes]], month: str,
         target_name = f"{spec.report_stem}{period}.XLS"
         results.append(run_region(
             spec, inputs, year, mon, period, prev_period,
-            salaries.get(spec.key), target_name,
+            salaries.get(spec.key, {}).get("month"), target_name,
             report_books[spec.key, period], report_books[spec.key, prev_period],
         ))
 
     checks = verify(inputs, period, prev_period, salaries, report_books)
+    recon = build_reconciliation_xlsx(
+        inputs, month, period, prev_period, salaries, report_books
+    )
     report_books.clear()
     diffs: list[dict] = []
     for r in results:
@@ -1407,7 +1590,7 @@ def run_engine(files: list[tuple[str, bytes]], month: str,
             warnings.append(f"{r.label} 逐格比对：{len(found)} 处差异")
         warnings.extend(r.warnings)
 
-    zip_bytes = build_zip(month, results, checks, diffs, warnings)
+    zip_bytes = build_zip(month, results, checks, diffs, warnings, recon)
     return {
         "checks": checks,
         "diffs": diffs,

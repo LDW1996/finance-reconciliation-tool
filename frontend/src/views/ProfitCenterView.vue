@@ -75,8 +75,8 @@
 
       <template v-else>
         <section class="pc-card">
-          <div class="pc-card-body">
-            <div class="pc-field">
+          <div class="pc-card-body pc-task-bar">
+            <div class="pc-task-month">
               <label class="pc-label" for="profit-report-month">{{ $platformText('上报月份') }}</label>
               <el-select id="profit-report-month" v-model="month" class="pc-month" :disabled="running" filterable allow-create default-first-option>
                 <el-option v-for="item in monthOptions" :key="item" :label="item" :value="item" />
@@ -84,6 +84,22 @@
               <p v-if="!monthTokens" class="pc-hint pc-hint--warn" role="status">
                 {{ $platformText('请选择二月至十二月，或按此格式输入') }} YYYY-MM
               </p>
+            </div>
+            <div v-if="config && monthTokens" class="pc-task-status" role="status">
+              <strong>{{ $platformText('必需报表已齐') }} {{ requiredData.size - missingDataFiles.length }}/{{ requiredData.size }}</strong>
+              <span v-if="missingDataFiles.length" class="pc-task-missing">
+                {{ $platformText('还缺报表') }} {{ missingDataFiles.length }}
+              </span>
+              <span v-if="missingTemplates" class="pc-task-missing">
+                {{ $platformText('模板未传齐') }}
+                <el-button link type="primary" :disabled="templateWorking || running" @click="activeTab = 'templates'">{{ $platformText('去模板管理') }}</el-button>
+              </span>
+            </div>
+            <div class="pc-task-actions">
+              <a v-if="result" href="#profit-report-results" @click.prevent="scrollToSection('profit-report-results')">{{ $platformText('查看校验结果') }}</a>
+              <el-button type="primary" :loading="running" :disabled="!canRun" @click="handleRun">
+                {{ running ? $platformText('执行中') : $platformText('生成结果') }}
+              </el-button>
             </div>
           </div>
         </section>
@@ -146,39 +162,34 @@
               <p v-if="config?.required_files_sample" class="pc-hint">{{ config.required_files_sample }}</p>
               <p v-if="config?.templates_note" class="pc-hint">{{ config.templates_note }}</p>
               <p v-if="config?.optional_reference" class="pc-hint">{{ config.optional_reference }}</p>
-              <p v-if="missingTemplates" class="pc-hint pc-hint--warn">
-                {{ $platformText('模板未传齐') }}：
-                <el-button link type="primary" :disabled="templateWorking" @click="activeTab = 'templates'">{{ $platformText('去模板管理') }}</el-button>
-              </p>
             </div>
           </div>
         </section>
 
         <section class="pc-card">
-          <div class="pc-card-head"><h3 class="pc-card-title">{{ $platformText('生成上报结果') }}</h3></div>
+          <div class="pc-card-head"><h3 class="pc-card-title">{{ $platformText('高管工资录入') }}</h3></div>
           <div class="pc-card-body">
             <div class="pc-field">
-              <div class="pc-subhead">{{ $platformText('高管工资录入') }}</div>
-              <p class="pc-hint">{{ $platformText('留空不阻塞，结果中标待手工录入') }}</p>
+              <p class="pc-hint">{{ $platformText('三个口径分别录入，严禁互相复用；留空则该口径重分类无法验收') }}</p>
               <div class="pc-salary-grid">
                 <div v-for="region in execRegions" :key="region.key" class="pc-salary-item">
                   <label class="pc-label">{{ region.label }}</label>
-                  <el-input-number v-model="execInputs[region.key]" class="pc-salary-input" :controls="false" :min="0" :disabled="running" />
+                  <label class="pc-salary-sub">{{ $platformText('当月') }}</label>
+                  <el-input-number v-model="execInputs[region.key].month" class="pc-salary-input" :controls="false" :min="0" :disabled="running" />
+                  <label class="pc-salary-sub">{{ $platformText('本年累计') }}</label>
+                  <el-input-number v-model="execInputs[region.key].accum" class="pc-salary-input" :controls="false" :min="0" :disabled="running" />
+                  <label class="pc-salary-sub">{{ $platformText('上年同期累计') }}</label>
+                  <el-input-number v-model="execInputs[region.key].prev_accum" class="pc-salary-input" :controls="false" :min="0" :disabled="running" />
                 </div>
               </div>
             </div>
 
-            <div class="pc-actions">
-              <el-button type="primary" size="large" :loading="running" :disabled="!canRun" @click="handleRun">
-                {{ running ? $platformText('执行中') : $platformText('生成结果') }}
-              </el-button>
-            </div>
           </div>
         </section>
       </template>
     </div>
 
-    <section v-if="result && activeTab === 'data'" class="pc-results">
+    <section v-if="result && activeTab === 'data'" id="profit-report-results" class="pc-results" tabindex="-1">
       <div class="pc-result-head">
         <span class="pc-status" :class="allPassed ? 'is-pass' : 'is-fail'">
           {{ allPassed ? $platformText('校验通过') : $platformText('校验未通过') }}
@@ -210,7 +221,7 @@
               <td class="pc-num">{{ formatNumber(check.sum) }}</td>
               <td class="pc-num">{{ formatNumber(check.benchmark) }}</td>
               <td class="pc-num" :class="check.delta === 0 ? 'is-ok' : 'is-bad'">{{ formatNumber(check.delta) }}</td>
-              <td><span :class="checkPassed(check) ? 'is-ok' : 'is-bad'">{{ checkPassed(check) ? $platformText('通过') : $platformText('未通过') }}</span></td>
+              <td><span :class="checkStatusClass(check)">{{ $platformText(checkStatusText(check)) }}</span></td>
             </tr>
           </tbody>
         </table>
@@ -285,7 +296,8 @@ const downloadError = ref('')
 const errorMessage = ref('')
 const files = ref<File[]>([])
 const month = ref('2026-08')
-const execInputs = reactive<Record<string, number | null | undefined>>({})
+interface ExecSalaryTriple { month: number | null; accum: number | null; prev_accum: number | null }
+const execInputs = reactive<Record<string, ExecSalaryTriple>>({})
 const diffFilter = ref<'mismatch' | 'all'>('mismatch')
 const result = ref<ProfitCenterRunResult | null>(null)
 
@@ -300,8 +312,17 @@ const monthOptions = computed(() => {
   return list.includes(month.value) ? list : [month.value, ...list]
 })
 const execRegions = computed(() => (config.value?.regions ?? []).filter(region => region.has_exec_salary))
+watch(execRegions, regions => {
+  for (const region of regions) {
+    if (!execInputs[region.key]) {
+      execInputs[region.key] = { month: null, accum: null, prev_accum: null }
+    }
+  }
+}, { immediate: true })
 const missingTemplates = computed(() => templates.value.length > 0 && templates.value.some(slot => !slot.uploaded))
-const allPassed = computed(() => (result.value?.checks ?? []).every(check => check.pass || check.delta === 0))
+const allPassed = computed(() => (result.value?.checks ?? []).every(
+  check => !check.unverified && (check.pass || check.delta === 0)
+))
 const filteredDiffs = computed(() => {
   const diffs = result.value?.diffs ?? []
   return diffFilter.value === 'all' ? diffs : diffs.filter(diff => !diff.match)
@@ -421,6 +442,12 @@ const canRun = computed(() => !!config.value && !!monthTokens.value
   && templates.value.length === regions.value.length && !missingTemplates.value
   && !missingDataFiles.value.length && !templateWorking.value && !running.value)
 
+function scrollToSection(id: string) {
+  const section = document.getElementById(id)
+  section?.focus({ preventScroll: true })
+  section?.scrollIntoView({ block: 'start' })
+}
+
 function handleFileChange(uploadFile: UploadFile) {
   const raw = uploadFile.raw
   if (raw) files.value.push(raw)
@@ -433,7 +460,15 @@ function formatNumber(value: number) {
   return Number(value ?? 0).toLocaleString('en-US')
 }
 function checkPassed(check: ProfitCenterCheck) {
-  return check.pass || check.delta === 0
+  return !check.unverified && (check.pass || check.delta === 0)
+}
+function checkStatusClass(check: ProfitCenterCheck) {
+  if (check.unverified) return 'is-pending'
+  return checkPassed(check) ? 'is-ok' : 'is-bad'
+}
+function checkStatusText(check: ProfitCenterCheck) {
+  if (check.unverified) return '待补录'
+  return checkPassed(check) ? '通过' : '未通过'
 }
 function readError(error: unknown): string {
   const data = (error as { response?: { data?: unknown } })?.response?.data
@@ -517,10 +552,15 @@ async function handleRun() {
   downloadError.value = ''
   result.value = null
   running.value = true
-  const execSalaries: Record<string, number> = {}
+  const execSalaries: Record<string, { month: number | null; accum: number | null; prev_accum: number | null }> = {}
   for (const region of execRegions.value) {
-    const value = execInputs[region.key]
-    if (typeof value === 'number' && Number.isFinite(value)) execSalaries[region.key] = value
+    const triple = execInputs[region.key]
+    if (!triple) continue
+    const pick = (v: number | null | undefined) =>
+      typeof v === 'number' && Number.isFinite(v) ? v : null
+    execSalaries[region.key] = {
+      month: pick(triple.month), accum: pick(triple.accum), prev_accum: pick(triple.prev_accum),
+    }
   }
   try {
     result.value = await profitCenterApi.run(files.value, month.value, execSalaries)
@@ -600,9 +640,19 @@ onMounted(() => {
 .pc-hint--warn .el-button { margin-left: 6px; }
 .pc-field .pc-hint { margin: 0 0 14px; }
 .pc-salary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.pc-salary-item { display: flex; flex-direction: column; gap: 6px; }
+.pc-salary-sub { font-size: 12px; color: #5b6b7c; }
 .pc-salary-input { width: 100%; }
-.pc-actions { margin-top: 22px; }
-.pc-actions .el-button { width: 100%; min-height: 42px; font-weight: 600; }
+.pc-task-bar { display: flex; align-items: end; flex-wrap: wrap; gap: 14px 24px; padding-block: 16px; }
+.pc-task-month { flex: 0 1 200px; max-width: 100%; }
+.pc-task-status, .pc-task-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; min-height: 32px; font-size: 13px; }
+.pc-task-status { color: var(--ink-muted); }
+.pc-task-status strong { color: var(--el-text-color-primary); }
+.pc-task-missing { color: #9b5c00; }
+.pc-task-actions { margin-inline-start: auto; }
+.pc-task-actions a { color: var(--el-color-primary); }
+.pc-task-actions .el-button { font-weight: 600; }
+#profit-report-results { scroll-margin-top: 16px; }
 .pc-results { margin-top: 28px; display: flex; flex-direction: column; gap: 20px; }
 .pc-result-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .pc-status { font-size: 15px; font-weight: 650; }
@@ -619,6 +669,7 @@ onMounted(() => {
 .pc-note { margin-top: 4px; color: var(--ink-muted); font-size: 12px; }
 .is-ok { color: #0066cc; font-weight: 600; }
 .is-bad { color: #c0392b; font-weight: 600; }
+.is-pending { color: #b26a00; font-weight: 600; }
 .pc-table-card .pc-empty { padding: 16px 22px; }
 .pc-notes { padding: 18px 22px 20px 40px; }
 .pc-placeholder { margin: 28px 0 0; color: var(--ink-muted); font-size: 14px; }

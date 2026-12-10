@@ -49,11 +49,20 @@ def _fake_engine(files, month, salaries, templates=None):
 
 
 def test_parse_exec_salaries():
+    # 旧扁平格式：仅当月口径，累计/同期留空（不复用当月）
     assert parse_exec_salaries('{"batam": "104,167,017", "jakarta": null}') == {
-        "batam": 104167017.0
+        "batam": {"month": 104167017.0, "accum": None, "prev_accum": None},
+        "jakarta": {"month": None, "accum": None, "prev_accum": None},
     }
+    # 新三口径格式：逐口径分别取数
+    assert parse_exec_salaries(
+        '{"batam": {"month": 1, "accum": "2,000", "prev_accum": 3}}'
+    ) == {"batam": {"month": 1.0, "accum": 2000.0, "prev_accum": 3.0}}
     assert parse_exec_salaries("") == {}
-    for bad in ("not-json", "[1,2]", '{"batam": "abc"}', '{"batam": -1}'):
+    for bad in (
+        "not-json", "[1,2]", '{"batam": "abc"}', '{"batam": -1}',
+        '{"batam": {"month": 1, "bogus": 2}}',
+    ):
         with pytest.raises(ProfitCenterError):
             parse_exec_salaries(bad)
 
