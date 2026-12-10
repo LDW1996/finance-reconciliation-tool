@@ -9,9 +9,11 @@ import pytest
 
 from app.profit_center.config import REGIONS, config_payload, month_col
 from app.profit_center.engine import (
-    ProfitCenterError, _zip_parts, build_external_link_xml, build_provenance_xlsx,
-    build_verify_report, build_zip, classify, external_link_map,
-    indonesia_values, inject_external_link, normalize_exec_salaries, parse_month,
+    Inputs, ProfitCenterError, _zip_parts, build_external_link_xml,
+    build_provenance_xlsx, build_reconciliation_xlsx, build_verify_report,
+    build_zip, classify, collect_rolling, december_prefill_audit,
+    external_link_map, indonesia_values, inject_external_link,
+    normalize_exec_salaries, parse_month,
 )
 from app.profit_center.engine import RegionResult
 
@@ -305,3 +307,134 @@ def test_validate_inputs_flags_corrupt_report(monkeypatch):
     inputs.indonesia = _indonesia_bytes()
     with pytest.raises(ProfitCenterError, match="物流巴淡-202607"):
         eng.validate_inputs(inputs)
+
+
+class _FakeSheet:
+    def __init__(self, cells):
+        self.cells = cells
+        self.nrows = max((r for r, _ in cells), default=0) + 1
+        self.ncols = max((c for _, c in cells), default=0) + 1
+
+    def cell_value(self, row, col):
+        return self.cells.get((row, col), "")
+
+
+class _FakeBook:
+    def __init__(self, sheets):
+        self._sheets = sheets
+
+    def sheet_by_name(self, name):
+        return self._sheets[name]
+
+    def sheet_names(self):
+        return list(self._sheets)
+
+
+def _fake_report_book(spec, mon, *, net_month, net_accum, gross_month,
+                      gross_accum, mgmt_month, mgmt_accum,
+                      net25, gross25, mgmt25):
+    profit = _FakeSheet({
+        (59, 2): net_month, (59, 3): net_accum,
+        (0, 5): "上年同期累计",
+        (59, 5): net25, (3, 5): gross25, (19, 5): 0,
+    })
+    income = _FakeSheet({
+        (3, 0): f"本年{mon}月实际", (3, 1): "本年累计实际",
+        (7, 0): gross_month, (7, 1): gross_accum,
+    })
+    mgmt = _FakeSheet({
+        (4, 3): mgmt_month, (4, 4): mgmt_accum,
+        (0, 5): "上年同期累计", (4, 5): mgmt25,
+    })
+    return _FakeBook({spec.profit_sheet: profit, "收入成本表": income,
+                      spec.mgmt_sheet: mgmt})
+
+
+def test_collect_rolling_keeps_net_gap_and_derives_2025_month(monkeypatch):
+    from app.profit_center import engine as eng
+    spec = REGIONS[0]
+    monkeypatch.setattr(eng, "REGIONS", (spec,))
+    prev = _fake_report_book(
+        spec, 9, net_month=100, net_accum=1000, gross_month=200,
+        gross_accum=2000, mgmt_month=50, mgmt_accum=500,
+        net25=900, gross25=1800, mgmt25=450,
+    )
+    cur = _fake_report_book(
+        spec, 10, net_month=110, net_accum=1160,  # 差 50 IDR -> 需核实
+        gross_month=210, gross_accum=2210, mgmt_month=55, mgmt_accum=555,
+        net25=1000, gross25=2000, mgmt25=500,
+    )
+    rows = eng.collect_rolling(
+        "202610", "202609",
+        {(spec.key, "202609"): prev, (spec.key, "202610"): cur},
+    )
+    net = next(r for r in rows if r["指标"] == "净利润-2026"
+               and r["地区"] == spec.label)
+    assert net["滚动差额"] == 50 and net["状态"] == "需核实"
+    gross = next(r for r in rows if r["指标"] == "毛利润-2026"
+                 and r["地区"] == spec.label)
+    assert gross["滚动差额"] == 0 and gross["状态"] == "对平"
+    prev25 = next(r for r in rows if r["指标"] == "净利润-2025"
+                  and r["地区"] == spec.label)
+    assert prev25["本月单月"] == 100        # 1000 − 900，差值法
+    assert prev25["滚动差额"] == 0
+
+
+def test_december_prefill_audit_records_and_excludes_template_values(monkeypatch):
+    from app.profit_center import engine as eng
+    spec = REGIONS[0]
+    monkeypatch.setattr(eng, "REGIONS", (spec,))
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = eng.main_sheet(2026)
+    ws["M5"] = 123
+    ws[f"B{spec.pl_row + 4}"] = 456       # 利润简表 12 月行
+    wb.create_sheet(eng.mgmt_sheet(2026))["M14"] = 789
+    buf = io.BytesIO()
+    wb.save(buf)
+    rows = eng.december_prefill_audit(
+        Inputs(templates={spec.key: buf.getvalue()}), 2026, 11)
+    assert len(rows) == 1
+    assert rows[0]["12月预填/公式位置数"] == 3
+    assert "2026年!M5" in rows[0]["示例"]
+    assert rows[0]["处理"].startswith("已排除")
+    rows_dec = eng.december_prefill_audit(
+        Inputs(templates={spec.key: buf.getvalue()}), 2026, 12)
+    assert rows_dec[0]["处理"] == "12 月为实际月份，按源报表累计取数"
+
+
+def test_reconciliation_workbook_includes_sop_sheets(monkeypatch):
+    from app.profit_center import engine as eng
+    monkeypatch.setattr(eng, "collect_totals", lambda *a, **k: {
+        "gross_month": 1.0, "gross_accum": 2.0,
+        "mgmt_month": 3.0, "mgmt_accum": 4.0,
+        "net_month": 5.0, "net_accum": 6.0,
+        "gross_2025_month": 10.0, "gross_2025_accum": 100.0,
+        "mgmt_2025_month": 20.0, "mgmt_2025_accum": 200.0,
+        "net_2025_month": 30.0, "net_2025_accum": 300.0,
+    })
+    data = build_reconciliation_xlsx(
+        Inputs(indonesia=_indonesia_bytes()), "2026-08", "202608", "202607",
+        {}, {},
+        rolling=[{"地区": "物流巴淡", "指标": "净利润-2026",
+                  "口径": "2026 本年累计", "上月累计": 1, "本月单月": 2,
+                  "本月累计": 4, "滚动差额": 1, "状态": "需核实", "说明": ""}],
+        mgmt_details=[{"项目": "基本薪酬", "口径": "当月", "考核金额": 5,
+                       "四地合计": 5, "差额": 0, "高管工资重分类": "",
+                       "状态": "对平", "说明": ""}],
+        prefill=[{"利润中心": "物流巴淡", "12月预填/公式位置数": 2,
+                  "示例": "M5", "处理": "已排除"}],
+        structure=[{"利润中心": "物流巴淡", "工作表/顺序": "一致",
+                    "行列与合并": "一致", "非授权改动": "0",
+                    "外链缓存": "完整", "状态": "通过", "问题": ""}],
+    )
+    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    assert wb.sheetnames == [
+        "考核对账表", "累计勾稽", "2025同期单月", "管理费用逐项",
+        "12月预填排除", "结构自检", "口径说明",
+    ]
+    assert wb["累计勾稽"]["H2"].value == "需核实"
+    assert wb["2025同期单月"]["B2"].value == 10
+    assert wb["管理费用逐项"]["A2"].value == "基本薪酬"
+    assert wb["结构自检"]["F2"].value == "通过"
+    wb.close()

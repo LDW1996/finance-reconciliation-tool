@@ -25,6 +25,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
 import openpyxl
@@ -1170,51 +1171,405 @@ def reproduce(generated: bytes, reference: bytes, spec: RegionSpec) -> list[dict
 # --------------------------------------------------------------------------
 
 
+def _region_2026_values(spec: RegionSpec, book, mon: int) -> dict[str, float]:
+    """单地 2026 当月 / 累计：利润表净利润、收入成本表毛利、管理费用表合计。"""
+    sh = book.sheet_by_name("收入成本表")
+    gross_month = gross_accum = 0.0
+    month_label = f"本年{mon}月实际"
+    for col in range(min(sh.ncols, 140)):
+        label = str(sh.cell_value(3, col)).strip()
+        if label == month_label:
+            gross_month += _num(sh.cell_value(7, col))
+        elif label == "本年累计实际":
+            gross_accum += _num(sh.cell_value(7, col))
+    return {
+        "net_month": _num(xls_value(book, spec.profit_sheet, "C60")),
+        "net_accum": _num(xls_value(book, spec.profit_sheet, "D60")),
+        "gross_month": gross_month,
+        "gross_accum": gross_accum,
+        "mgmt_month": _num(xls_value(book, spec.mgmt_sheet, "D5")),
+        "mgmt_accum": _num(xls_value(book, spec.mgmt_sheet, "E5")),
+    }
+
+
+def _region_2025_values(spec: RegionSpec, book) -> dict[str, float]:
+    """单地 2025 同期累计：列位按表头标签定位，不写死字母。"""
+    profit_col = _label_column(book, spec.profit_sheet, "上年同期累计")
+    net = revenue = cost = 0.0
+    if profit_col is not None:
+        sh = book.sheet_by_name(spec.profit_sheet)
+        net = _num(sh.cell_value(59, profit_col))
+        revenue = _num(sh.cell_value(3, profit_col))
+        cost = _num(sh.cell_value(19, profit_col))
+    mgmt_col = _label_column(book, spec.mgmt_sheet, "上年同期累计", last=True)
+    mgmt = 0.0
+    if mgmt_col is not None:
+        mgmt = _num(book.sheet_by_name(spec.mgmt_sheet).cell_value(4, mgmt_col))
+    return {
+        "net": net, "gross": revenue - cost, "mgmt": mgmt,
+    }
+
+
 def collect_totals(period: str, prev_period: str,
                    report_books: dict[tuple[str, str], xlrd.book.Book]) -> dict[str, float]:
     """从四地源报表独立累加各口径金额，供校验与对账表共用。
 
     所有「上年同期累计」列按表头标签定位（各地列位不同），不再写死列字母。
+    2025 同期单月按 SOP V2.1 §02 R3：当期累计 − 上期累计，分别计算三项指标。
     """
-    mon = int(period[-2:])
-    totals: dict[str, float] = {k: 0.0 for k in (
+    mon = int(period[-2:])  # period 是 202610 这类文件标记，不是 YYYY-MM
+    keys = (
         "net_month", "net_accum", "net_2025_accum", "net_2025_month",
-        "gross_month", "gross_accum", "gross_2025_accum",
-        "mgmt_month", "mgmt_accum", "mgmt_2025_accum",
-    )}
+        "gross_month", "gross_accum", "gross_2025_accum", "gross_2025_month",
+        "mgmt_month", "mgmt_accum", "mgmt_2025_accum", "mgmt_2025_month",
+    )
+    totals: dict[str, float] = {k: 0.0 for k in keys}
     for spec in REGIONS:
         cur = report_books[spec.key, period]
         prev = report_books[spec.key, prev_period]
-        totals["net_month"] += _num(xls_value(cur, spec.profit_sheet, "C60"))
-        totals["net_accum"] += _num(xls_value(cur, spec.profit_sheet, "D60"))
-        cur_col = _label_column(cur, spec.profit_sheet, "上年同期累计")
-        prev_col = _label_column(prev, spec.profit_sheet, "上年同期累计")
-        if cur_col is not None:
-            sh = cur.sheet_by_name(spec.profit_sheet)
-            cur_accum = _num(sh.cell_value(59, cur_col))         # 净利润
-            cur_rev = _num(sh.cell_value(3, cur_col))            # 营业收入
-            cur_cost = _num(sh.cell_value(19, cur_col))          # 营业成本
-            totals["net_2025_accum"] += cur_accum
-            totals["gross_2025_accum"] += cur_rev - cur_cost
-            if prev_col is not None:
-                psh = prev.sheet_by_name(spec.profit_sheet)
-                totals["net_2025_month"] += cur_accum - _num(psh.cell_value(59, prev_col))
-        sh = cur.sheet_by_name("收入成本表")
-        month_label = f"本年{mon}月实际"
-        for col in range(min(sh.ncols, 140)):
-            label = str(sh.cell_value(3, col)).strip()
-            if label == month_label:
-                totals["gross_month"] += _num(sh.cell_value(7, col))
-            elif label == "本年累计实际":
-                totals["gross_accum"] += _num(sh.cell_value(7, col))
-        totals["mgmt_month"] += _num(xls_value(cur, spec.mgmt_sheet, "D5"))
-        totals["mgmt_accum"] += _num(xls_value(cur, spec.mgmt_sheet, "E5"))
-        mgmt_col = _label_column(cur, spec.mgmt_sheet, "上年同期累计", last=True)
-        if mgmt_col is not None:
-            totals["mgmt_2025_accum"] += _num(
-                cur.sheet_by_name(spec.mgmt_sheet).cell_value(4, mgmt_col)
-            )
+        c26 = _region_2026_values(spec, cur, mon)
+        c25 = _region_2025_values(spec, cur)
+        p25 = _region_2025_values(spec, prev)
+        totals["net_month"] += c26["net_month"]
+        totals["net_accum"] += c26["net_accum"]
+        totals["gross_month"] += c26["gross_month"]
+        totals["gross_accum"] += c26["gross_accum"]
+        totals["mgmt_month"] += c26["mgmt_month"]
+        totals["mgmt_accum"] += c26["mgmt_accum"]
+        for metric, key in (("net", "net"), ("gross", "gross"), ("mgmt", "mgmt")):
+            totals[f"{key}_2025_accum"] += c25[metric]
+            totals[f"{key}_2025_month"] += c25[metric] - p25[metric]
     return totals
+
+
+def collect_rolling(period: str, prev_period: str,
+                    report_books: dict[tuple[str, str], xlrd.book.Book]) -> list[dict]:
+    """累计滚动勾稽（SOP V2.1 §02 R2/R3、§04）。
+
+    2026：上月累计 + 本月单月 = 本月累计；2025：同期单月由当期累计 −
+    上期累计差值法得到（按定义恒等，仅作留痕）。差额保留在对账表，
+    不自动抹平；净利润差额必须追查税费/跨公司调整/归属月份/报表版本
+    并取得授权后才能修改历史月份。
+    """
+    mon = int(period[-2:])  # period 是 202610 这类文件标记，不是 YYYY-MM
+    rows: list[dict] = []
+
+    def add(region, metric, scope, label, prev_accum, month, cur_accum, note):
+        delta = cur_accum - (prev_accum + month)
+        rows.append({
+            "地区": region, "指标": label, "口径": scope,
+            "上月累计": round(prev_accum, 2), "本月单月": round(month, 2),
+            "本月累计": round(cur_accum, 2), "滚动差额": round(delta, 2),
+            # 源报表累计/单月可能各有 1–2 IDR 的四舍五入尾差；滚动勾稽只容忍
+            # 10 IDR 以内的取整噪声，重大差额一律留痕核实，绝不自动抹平。
+            "状态": "对平" if abs(delta) <= 10 else "需核实", "说明": note,
+        })
+
+    net_note = ("净利润累计不平须核实税费/跨公司调整/归属办事处/归属月份及"
+                "原报与修订版本，取得授权后才可调整，禁止自动抹平（SOP §04）")
+    other_note = "请核实跨期调整依据；未确认差额留在对账表，不直接改原表"
+    for spec in REGIONS:
+        cur = report_books[spec.key, period]
+        prev = report_books[spec.key, prev_period]
+        c26 = _region_2026_values(spec, cur, mon)
+        p26 = _region_2026_values(spec, prev, mon - 1)
+        c25 = _region_2025_values(spec, cur)
+        p25 = _region_2025_values(spec, prev)
+        for key, label, note in (
+            ("net", "净利润-2026", net_note),
+            ("gross", "毛利润-2026", other_note),
+            ("mgmt", "管理费用-2026", other_note),
+        ):
+            add(spec.label, key, "2026 本年累计", label,
+                p26[f"{key}_accum"], c26[f"{key}_month"],
+                c26[f"{key}_accum"], note)
+        for key, label in (("net", "净利润-2025"),
+                           ("gross", "毛利润-2025"),
+                           ("mgmt", "管理费用-2025")):
+            add(spec.label, key, "2025 同期累计", label,
+                p25[key], c25[key] - p25[key], c25[key],
+                "同期单月按当期累计−上期累计差值法取数（SOP §02 R3），仅作留痕")
+
+    # 合计行：四地差额相加，便于一眼看到整体是否存在跨期调整
+    for key, label, note in (
+        ("net", "净利润-2026", net_note),
+        ("gross", "毛利润-2026", other_note),
+        ("mgmt", "管理费用-2026", other_note),
+        ("net", "净利润-2025", "同期累计直接取源报表，单月为差值法结果"),
+        ("gross", "毛利润-2025", "同期累计直接取源报表，单月为差值法结果"),
+        ("mgmt", "管理费用-2025", "同期累计直接取源报表，单月为差值法结果"),
+    ):
+        picked = [r for r in rows
+                  if r["指标"] == label and r["口径"] == (
+                      "2026 本年累计" if "2026" in label else "2025 同期累计")]
+        add("四地合计", key, picked[0]["口径"], label,
+            sum(r["上月累计"] for r in picked),
+            sum(r["本月单月"] for r in picked),
+            sum(r["本月累计"] for r in picked), note)
+    return rows
+
+
+def _norm_cn_label(value) -> str:
+    """把「办公费 \\nOffice expenses」之类的标签归一成中文键。"""
+    if value is None:
+        return ""
+    text = str(value).split("\n")[0]
+    return re.sub(r"\s+", "", text).strip()
+
+
+def _source_label_row(book, sheet_name: str, label: str) -> int | None:
+    """按科目标签定位源报表行（1-based），不依赖固定行号或工作表顺序。"""
+    try:
+        sh = book.sheet_by_name(sheet_name)
+    except Exception:
+        return None
+    for row in range(min(sh.nrows, 40)):
+        if _norm_cn_label(sh.cell_value(row, 2)) == label:
+            return row + 1
+    return None
+
+
+def collect_mgmt_details(inputs: Inputs, period: str,
+                         report_books: dict[tuple[str, str], xlrd.book.Book],
+                         exec_salaries: dict[str, dict[str, float | None]]) -> list[dict]:
+    """管理费用逐项核对（SOP V2.1 §05）。
+
+    2026 当月/累计：印尼《管理费用表-考核》逐项 vs 四地源报表逐项相加，
+    **不含**高管工资重分类；高管工资单列解释。2025 只核累计总额，
+    并保留「长期待摊费用 681,818」历史分类差异的提示。
+    """
+    wb = openpyxl.load_workbook(
+        io.BytesIO(inputs.indonesia or b""), data_only=True, read_only=True
+    )
+    rows: list[dict] = []
+    try:
+        mg = wb["管理费用表-考核"]
+        for r in range(6, 34):
+            label = _norm_cn_label(mg.cell(r, 3).value)
+            if not label:
+                continue
+            bench_month = _num(mg.cell(r, 4).value)
+            bench_accum = _num(mg.cell(r, 5).value)
+            off_month = off_accum = 0.0
+            for spec in REGIONS:
+                book = report_books[spec.key, period]
+                src_row = _source_label_row(book, spec.mgmt_sheet, label)
+                if src_row is None:
+                    continue
+                off_month += _num(xls_value(book, spec.mgmt_sheet, f"D{src_row}"))
+                off_accum += _num(xls_value(book, spec.mgmt_sheet, f"E{src_row}"))
+            for scope, bench, office in (
+                ("当月", bench_month, off_month),
+                ("1—当月累计", bench_accum, off_accum),
+            ):
+                delta = office - bench
+                rows.append({
+                    "项目": label, "口径": scope,
+                    "考核金额": round(bench, 2), "四地合计": round(office, 2),
+                    "差额": round(delta, 2), "高管工资重分类": "",
+                    "状态": "对平" if abs(delta) < 1 else "需核实",
+                    "说明": "源报表逐项相加，不含重分类",
+                })
+
+        # 2025 只要求同期累计总额同口径对平（SOP §05）
+        bench_2025 = _num(mg["G5"].value)
+        off_2025 = sum(
+            _region_2025_values(spec, report_books[spec.key, period])["mgmt"]
+            for spec in REGIONS
+        )
+        delta_2025 = off_2025 - bench_2025
+        approved = abs(abs(delta_2025) - 681818) < 1
+        rows.append({
+            "项目": "管理费用合计", "口径": "2025 同期累计",
+            "考核金额": round(bench_2025, 2), "四地合计": round(off_2025, 2),
+            "差额": round(delta_2025, 2), "高管工资重分类": "",
+            "状态": ("已批准历史差异" if approved else
+                     ("对平" if abs(delta_2025) < 1 else "需核实")),
+            "说明": ("2025 长期待摊费用/其他费用 681,818 IDR 为已批准分类差异，"
+                     "非通用容差（SOP §05）" if approved else
+                     "2025 同期累计总额按源报表真实累计列取数"),
+        })
+    finally:
+        wb.close()
+
+    for scope, key in (("当月", "month"), ("1—当月累计", "accum"),
+                       ("2025 同期累计", "prev_accum")):
+        salary = sum(_num(v.get(key)) for v in exec_salaries.values())
+        rows.append({
+            "项目": "高管工资（成本转管理费用）", "口径": scope,
+            "考核金额": "", "四地合计": "", "差额": round(salary, 2),
+            "高管工资重分类": round(salary, 2), "状态": "重分类说明",
+            "说明": "毛利+、管理费用+、净利润不变；逐项明细不含该金额（SOP §03）",
+        })
+    return rows
+
+
+def december_prefill_audit(inputs: Inputs, year: int, mon: int) -> list[dict]:
+    """识别模板里的 12 月预填/预测值并声明排除（SOP V2.1 §02 R5）。
+
+    累计金额只取源报表「本年累计实际」列；模板 12 月列不参与任何
+    1—11 月实际累计计算。这里把预填值列出来作为审计留痕。
+    """
+    dec_col = month_col(12)
+    rows: list[dict] = []
+    for spec in REGIONS:
+        wb = openpyxl.load_workbook(
+            io.BytesIO(inputs.templates[spec.key]), data_only=False
+        )
+        hits: list[str] = []
+        try:
+            if main_sheet(year) in wb.sheetnames:
+                ws = wb[main_sheet(year)]
+                for row in range(1, ws.max_row + 1):
+                    value = ws[f"{dec_col}{row}"].value
+                    if value not in (None, "") and (
+                        isinstance(value, (int, float)) or is_formula(value)
+                    ):
+                        hits.append(f"{main_sheet(year)}!{dec_col}{row}")
+            pl_dec = spec.pl_row + (12 - 8)  # config.pl_row 基准为 8 月行
+            if main_sheet(year) in wb.sheetnames:
+                ws = wb[main_sheet(year)]
+                for col in ("B", "C", "E", "F", "H", "I"):
+                    if ws[f"{col}{pl_dec}"].value not in (None, ""):
+                        hits.append(f"{main_sheet(year)}!{col}{pl_dec}")
+            mg25 = spec.mgmt2025_sheet or mgmt_sheet(year)
+            if mg25 in wb.sheetnames:
+                ws2 = wb[mg25]
+                for row in range(1, ws2.max_row + 1):
+                    value = ws2[f"{dec_col}{row}"].value
+                    if value not in (None, "") and (
+                        isinstance(value, (int, float)) or is_formula(value)
+                    ):
+                        hits.append(f"{mg25}!{dec_col}{row}")
+        finally:
+            wb.close()
+        rows.append({
+            "利润中心": spec.label,
+            "12月预填/公式位置数": len(hits),
+            "示例": "、".join(hits[:6]) + ("…" if len(hits) > 6 else ""),
+            "处理": ("12 月为实际月份，按源报表累计取数"
+                     if mon == 12 else
+                     "已排除：1—11 月累计只取源报表「本年累计实际」列"),
+        })
+    return rows
+
+
+def _used_bounds(ws):
+    """按非空单元格算实际使用范围。
+
+    openpyxl 会丢弃尾部只有样式、没有内容的空行（模板 15 行 → 结果 14 行），
+    这不构成 SOP 禁止的「新增行列」。结构自检应比较真实使用范围。
+    """
+    max_row = max_col = 0
+    for row in ws.iter_rows():
+        for cell in row:
+            if cell.value not in (None, ""):
+                max_row = max(max_row, cell.row)
+                max_col = max(max_col, cell.column)
+    return max_row, max_col
+
+
+def structural_selfcheck(results: list[RegionResult],
+                         inputs: Inputs) -> list[dict]:
+    """交付前文件结构 / 非授权单元格差异检查（SOP V2.1 §06/§08）。"""
+    rows: list[dict] = []
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    for result in results:
+        issues: list[str] = []
+        template = inputs.templates[result.key]
+        twb = openpyxl.load_workbook(io.BytesIO(template), data_only=False,
+                                     keep_links=True)
+        gwb = openpyxl.load_workbook(io.BytesIO(result.data), data_only=False,
+                                     keep_links=True)
+        authorized = {
+            (row["工作表"], row["单元格"]) for row in result.provenance
+        }
+        try:
+            if twb.sheetnames != gwb.sheetnames:
+                issues.append("工作表名称或顺序变化")
+            for sheet in twb.sheetnames:
+                if sheet not in gwb.sheetnames:
+                    continue
+                ts, gs = twb[sheet], gwb[sheet]
+                t_rows, t_cols = _used_bounds(ts)
+                g_rows, g_cols = _used_bounds(gs)
+                if (t_rows, t_cols) != (g_rows, g_cols):
+                    issues.append(f"{sheet}: 行列规模变化")
+                if {str(r) for r in ts.merged_cells.ranges} != {
+                    str(r) for r in gs.merged_cells.ranges
+                }:
+                    issues.append(f"{sheet}: 合并单元格变化")
+                for row in range(1, max(t_rows, g_rows) + 1):
+                    for col in range(1, max(t_cols, g_cols) + 1):
+                        coord = f"{get_column_letter(col)}{row}"
+                        if (sheet, coord) in authorized:
+                            continue
+                        if ts.cell(row, col).value != gs.cell(row, col).value:
+                            if len(issues) < 20:
+                                issues.append(f"{sheet}!{coord}: 非授权单元格变化")
+        finally:
+            twb.close()
+            gwb.close()
+
+        parts = _zip_parts(result.data)
+        wb_xml = parts.get("xl/workbook.xml", b"").decode("utf-8", "ignore")
+        for attr in ("updateLinks=\"never\"",
+                     "saveExternalLinkValues=\"1\"",
+                     "fullCalcOnLoad=\"1\""):
+            if attr not in wb_xml:
+                issues.append(f"workbook.xml 缺少 {attr}")
+
+        tmap = external_link_map(_zip_parts(template))
+        gmap = external_link_map(parts)
+        for name in tmap.values():
+            if name not in gmap.values():
+                issues.append(f"外链丢失：{name}")
+
+        refs: set[tuple[int, str, str]] = set()
+        gwb2 = openpyxl.load_workbook(io.BytesIO(result.data), data_only=False,
+                                      keep_links=True)
+        try:
+            for ws in gwb2.worksheets:
+                for row in ws.iter_rows():
+                    for cell in row:
+                        if is_formula(cell.value):
+                            for idx, sheet, coord in external_refs(cell.value):
+                                refs.add((int(idx), sheet, coord))
+        finally:
+            gwb2.close()
+        missing = 0
+        for idx, sheet, coord in refs:
+            xml = parts.get(f"xl/externalLinks/externalLink{idx}.xml")
+            if xml is None:
+                missing += 1
+                continue
+            root = ET.fromstring(xml)
+            names = [e.get("val") for e in root.findall(
+                f".//{ns}sheetNames/{ns}sheetName")]
+            have = set()
+            for sd in root.findall(f".//{ns}sheetData"):
+                sid = int(sd.get("sheetId"))
+                sname = names[sid] if sid < len(names) else ""
+                for cell in sd.findall(f".//{ns}cell"):
+                    have.add((sname, cell.get("r")))
+            if (sheet, coord) not in have:
+                missing += 1
+        if missing:
+            issues.append(f"外链缓存缺失 {missing} 格")
+
+        rows.append({
+            "利润中心": result.label,
+            "工作表/顺序": "一致" if "工作表名称或顺序变化" not in issues else "变化",
+            "行列与合并": "一致" if not any(
+                "行列规模" in x or "合并单元格" in x for x in issues) else "变化",
+            "非授权改动": "0" if not any(
+                "非授权单元格" in x for x in issues) else str(
+                sum(1 for x in issues if "非授权单元格" in x)),
+            "外链缓存": "完整" if not missing else f"缺 {missing} 格",
+            "状态": "通过" if not issues else "未通过",
+            "问题": "；".join(issues[:20]) if issues else "",
+        })
+    return rows
 
 
 def verify(inputs: Inputs, period: str, prev_period: str,
@@ -1350,10 +1705,37 @@ def build_provenance_xlsx(rows: list[dict]) -> bytes:
     return buf.getvalue()
 
 
+def _append_table_sheet(wb, title: str, headers: list[str], rows: list[dict],
+                        widths: tuple[int, ...] | None = None):
+    """统一的纯文本/数值表格 Sheet，文本强制字符串防公式注入。"""
+    ws = wb.create_sheet(title)
+    for col, head in enumerate(headers, 1):
+        _safe_text(ws, f"{get_column_letter(col)}1", head)
+        ws.cell(row=1, column=col).font = openpyxl.styles.Font(bold=True)
+    for r, row in enumerate(rows, 2):
+        for col, head in enumerate(headers, 1):
+            value = row.get(head, "")
+            cell = ws.cell(row=r, column=col)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                cell.value = value
+                if "金额" in head or "累计" in head or "单月" in head or "差额" in head:
+                    cell.number_format = "#,##0"
+            else:
+                _safe_text(ws, f"{get_column_letter(col)}{r}", value)
+    ws.freeze_panes = "A2"
+    for col, width in enumerate(widths or (16,) * len(headers), 1):
+        ws.column_dimensions[get_column_letter(col)].width = width
+    return ws
+
+
 def build_reconciliation_xlsx(inputs: Inputs, month: str, period: str,
                               prev_period: str,
                               exec_salaries: dict[str, dict[str, float | None]],
-                              report_books: dict[tuple[str, str], xlrd.book.Book]) -> bytes:
+                              report_books: dict[tuple[str, str], xlrd.book.Book],
+                              rolling: list[dict] | None = None,
+                              mgmt_details: list[dict] | None = None,
+                              prefill: list[dict] | None = None,
+                              structure: list[dict] | None = None) -> bytes:
     """生成集团考核对账表（SOP V2.1 §06/§07 正式交付物）。
 
     逐行给出 9 项指标（毛利/管理费用/净利润 × 当月/累计/上年同期累计），
@@ -1413,6 +1795,62 @@ def build_reconciliation_xlsx(inputs: Inputs, month: str, period: str,
     for col, width in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(col)].width = width
 
+    # SOP V2.1 §04：累计滚动勾稽（差额留痕，不自动抹平）
+    _append_table_sheet(
+        wb, "累计勾稽",
+        ["地区", "指标", "口径", "上月累计", "本月单月", "本月累计",
+         "滚动差额", "状态", "说明"],
+        rolling or [],
+        (14, 16, 16, 20, 20, 20, 18, 12, 72),
+    )
+
+    # SOP V2.1 §02 R3：2025 同期单月 = 当期累计 − 上期累计
+    _append_table_sheet(
+        wb, "2025同期单月",
+        ["项目", "本月单月", "上年同期累计", "取数规则", "说明"],
+        [
+            {"项目": "毛利润", "本月单月": round(totals["gross_2025_month"], 2),
+             "上年同期累计": round(totals["gross_2025_accum"], 2),
+             "取数规则": "当期2025累计−上期2025累计",
+             "说明": "毛利=营业收入−营业成本，按源报表同期累计列计算"},
+            {"项目": "管理费用", "本月单月": round(totals["mgmt_2025_month"], 2),
+             "上年同期累计": round(totals["mgmt_2025_accum"], 2),
+             "取数规则": "当期2025累计−上期2025累计",
+             "说明": "管理费用取源报表上年同期累计合计"},
+            {"项目": "净利润", "本月单月": round(totals["net_2025_month"], 2),
+             "上年同期累计": round(totals["net_2025_accum"], 2),
+             "取数规则": "当期2025累计−上期2025累计",
+             "说明": "印尼考核表无同期单月基准，仅作差值法留痕"},
+        ],
+        (18, 22, 22, 30, 56),
+    )
+
+    # SOP V2.1 §05：管理费用逐项核对 + 高管工资单列
+    _append_table_sheet(
+        wb, "管理费用逐项",
+        ["项目", "口径", "考核金额", "四地合计", "差额",
+         "高管工资重分类", "状态", "说明"],
+        mgmt_details or [],
+        (28, 16, 20, 20, 18, 20, 16, 68),
+    )
+
+    # SOP V2.1 §02 R5：12 月预填排除留痕
+    _append_table_sheet(
+        wb, "12月预填排除",
+        ["利润中心", "12月预填/公式位置数", "示例", "处理"],
+        prefill or [],
+        (16, 24, 60, 60),
+    )
+
+    # SOP V2.1 §06/§08：交付前结构自检
+    _append_table_sheet(
+        wb, "结构自检",
+        ["利润中心", "工作表/顺序", "行列与合并", "非授权改动",
+         "外链缓存", "状态", "问题"],
+        structure or [],
+        (16, 14, 14, 14, 14, 12, 80),
+    )
+
     note = wb.create_sheet("口径说明")
     for row, text in enumerate([
         "集团考核对账表口径说明（SOP V2.1）",
@@ -1423,6 +1861,14 @@ def build_reconciliation_xlsx(inputs: Inputs, month: str, period: str,
         "5. 净利润不受重分类影响（成本转费用一加一减抵消），可核实高管工资记为 0。",
         "6. 毛利润上年同期累计 = 考核表 F4−F20；管理费用上年同期累计 = 考核表 G5。",
         f"7. 金额单位 IDR；上报期间 {month}。",
+        "8. 「累计勾稽」按 SOP §02/§04 列出上月累计+本月单月与本月累计的差额；"
+        "非零不自动抹平，须核实历史修订证据并取得授权。",
+        "9. 「2025同期单月」按 SOP §02 R3 用当期累计−上期累计计算三项指标。",
+        "10. 「管理费用逐项」按 SOP §05 对比考核表与四地源报表（不含重分类）；"
+        "高管工资单列解释；2025 只核累计总额。",
+        "11. 「12月预填排除」列示模板预填位置；1—11 月累计只取源报表「本年累计实际」。",
+        "12. 「结构自检」核对工作表、行列、合并单元格、非授权改动与外链缓存，"
+        "确保模板结构和历史数据不受损。",
     ], 1):
         _safe_text(note, f"A{row}", text)
 
@@ -1505,12 +1951,16 @@ DELIVERY_NOTE = """# 交付说明
    打开后正常重算无 `#REF!` / `#VALUE!`。
 6. 打开时若提示「是否更新外部链接」，请选**不更新**：文件已设置 `updateLinks="never"`，
    源报表路径在财务电脑上不存在，更新会把公式清空。
+7. `集团考核对账表.xlsx` 另含「累计勾稽」「2025同期单月」「管理费用逐项」
+   「12月预填排除」「结构自检」五张附表，均为 SOP V2.1 强制留痕：
+   累计差额不自动抹平，须凭原报表/调整明细核实并取得授权后才可改历史。
 """
 
 
 def build_zip(month: str, results: list[RegionResult], checks: list[dict],
               diffs: list[dict], warnings: list[str],
-              recon_bytes: bytes | None = None) -> bytes:
+              recon_bytes: bytes | None = None,
+              sop_summary: dict | None = None) -> bytes:
     buf = io.BytesIO()
     prov = [row for r in results for row in r.provenance]
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
@@ -1527,6 +1977,10 @@ def build_zip(month: str, results: list[RegionResult], checks: list[dict],
             f"月份: {month}",
             f"校验项: {len(checks)}，通过: {sum(1 for c in checks if c['pass'])}",
             f"逐格差异: {len(diffs)}",
+            *( [f"SOP累计勾稽需核实: {sop_summary['rolling']}",
+                f"SOP管理费用逐项需核实: {sop_summary['mgmt']}",
+                f"SOP结构自检未通过: {sop_summary['structure']}"]
+              if sop_summary else [] ),
             "提示:", *[f"- {w}" for w in warnings],
         ]
         zout.writestr("运行摘要.txt", "\n".join(meta) + "\n")
@@ -1576,9 +2030,29 @@ def run_engine(files: list[tuple[str, bytes]], month: str,
         ))
 
     checks = verify(inputs, period, prev_period, salaries, report_books)
+
+    # SOP V2.1 §02/§04/§05/§02 R5/§06：五项补充验收，全部随对账表交付留痕
+    rolling = collect_rolling(period, prev_period, report_books)
+    mgmt_details = collect_mgmt_details(inputs, period, report_books, salaries)
+    prefill = december_prefill_audit(inputs, year, mon)
+    structure = structural_selfcheck(results, inputs)
     recon = build_reconciliation_xlsx(
-        inputs, month, period, prev_period, salaries, report_books
+        inputs, month, period, prev_period, salaries, report_books,
+        rolling, mgmt_details, prefill, structure,
     )
+    rolling_bad = sum(
+        1 for r in rolling if r["状态"] == "需核实" and r["地区"] != "四地合计")
+    mgmt_bad = sum(
+        1 for r in mgmt_details if r["状态"] == "需核实")
+    structure_bad = sum(
+        1 for r in structure if r["状态"] != "通过")
+    if rolling_bad:
+        warnings.append(
+            f"累计勾稽 {rolling_bad} 项需核实（历史修订须证据与授权，不自动抹平）")
+    if mgmt_bad:
+        warnings.append(f"管理费用逐项 {mgmt_bad} 项需核实，详见集团考核对账表")
+    if structure_bad:
+        warnings.append(f"交付结构自检 {structure_bad} 份未通过，详见集团考核对账表")
     report_books.clear()
     diffs: list[dict] = []
     for r in results:
@@ -1590,7 +2064,11 @@ def run_engine(files: list[tuple[str, bytes]], month: str,
             warnings.append(f"{r.label} 逐格比对：{len(found)} 处差异")
         warnings.extend(r.warnings)
 
-    zip_bytes = build_zip(month, results, checks, diffs, warnings, recon)
+    zip_bytes = build_zip(
+        month, results, checks, diffs, warnings, recon,
+        sop_summary={"rolling": rolling_bad, "mgmt": mgmt_bad,
+                     "structure": structure_bad},
+    )
     return {
         "checks": checks,
         "diffs": diffs,
