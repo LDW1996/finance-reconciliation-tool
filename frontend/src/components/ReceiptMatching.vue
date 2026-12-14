@@ -27,9 +27,13 @@
       </el-table>
     </el-dialog>
     <section class="review-workspace" aria-label="收款查询与列表">
-      <header class="workspace-heading"><h2>收款核对</h2><div class="workspace-actions"><el-button type="primary" :icon="Refresh" :loading="sourceUpdating" :disabled="busy || sourceUpdating" @click="updateData">更新数据</el-button><el-button :icon="Setting" :disabled="sourceUpdating" @click="sourcesOpen=true">流水与台账设置</el-button><el-dropdown trigger="click" :disabled="busy || sourceUpdating" @command="moreAction"><el-button>更多操作<el-icon><ArrowDown/></el-icon></el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="cashier" :disabled="!result?.ledger || stale">导出出纳核对包</el-dropdown-item><el-dropdown-item command="export" :disabled="!result?.ledger || stale">导出匹配建议</el-dropdown-item><el-dropdown-item command="write" :disabled="stale || !result?.ledger?.online">回写已确认关联</el-dropdown-item><el-dropdown-item command="history" divided>同步记录</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div></header>
-      <div class="snapshot-status" role="status"><el-tag :type="sourceError || computation?.state==='failed' ? 'warning' : computation?.stale ? 'info' : 'success'">{{ sourceError ? '来源更新失败' : !result && busy ? '正在加载结果' : computation?.state==='waiting' ? '识别繁忙，匹配等待中' : computation?.state==='running' ? '正在更新匹配' : computation?.state==='failed' ? '更新失败' : computation?.stale ? '有新数据待更新' : result?.ledger ? '结果已更新' : '尚未配置数据来源' }}</el-tag><span v-if="computation?.updated_at">更新于 {{ readableTime(computation.updated_at) }}</span><span>银行流水 {{ result?.ledger?.entries_count || 0 }} 条 · 客户映射 {{ customerMetadata?.entries_count || 0 }} 条</span><span v-if="computation">正在识别 {{ computation.recognition_active || 0 }} / {{ computation.recognition_workers || 2 }} · 待识别 {{ computation.recognition_pending || 0 }} 封 · {{ computation.state==='waiting' ? '识别空闲后合并更新匹配，当前保留上次结果。' : computation.state==='running' ? '正在计算匹配' : '匹配空闲' }}</span></div>
-      <p class="source">使用已保存结果；邮件付款信息变化后统一更新匹配，搜索、排序和翻页不会重新计算。</p>
+      <header class="workspace-heading"><h2>收款核对</h2><div class="workspace-actions"><el-button v-if="onlineConfig?.configured" type="primary" :icon="Refresh" :loading="sourceUpdating" :disabled="busy || sourceUpdating" @click="updateData">更新数据</el-button><el-button :type="onlineConfig?.configured ? 'default' : 'primary'" :icon="Setting" :disabled="sourceUpdating" @click="sourcesOpen=true">流水与台账设置</el-button><el-dropdown trigger="click" :disabled="busy || sourceUpdating" @command="moreAction"><el-button>更多操作<el-icon><ArrowDown/></el-icon></el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="cashier" :disabled="!result?.ledger || stale">导出出纳核对包</el-dropdown-item><el-dropdown-item command="export" :disabled="!result?.ledger || stale">导出匹配建议</el-dropdown-item><el-dropdown-item command="write" :disabled="stale || !result?.ledger?.online">回写已确认关联</el-dropdown-item><el-dropdown-item command="history" divided>同步记录</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div></header>
+      <div class="snapshot-status" role="status"><el-tag :type="sourceError || computation?.state==='failed' ? 'warning' : computation?.stale || !result?.ledger ? 'info' : 'success'">{{ sourceError ? '来源更新失败' : !result && busy ? '正在加载结果' : computation?.state==='waiting' ? '识别繁忙，匹配等待中' : computation?.state==='running' ? '正在更新匹配' : computation?.state==='failed' ? '更新失败' : computation?.stale ? '有新数据待更新' : result?.ledger ? '结果已更新' : onlineConfig?.configured ? '尚未读取' : '尚未配置数据来源' }}</el-tag><span v-if="computation?.updated_at">更新于 {{ readableTime(computation.updated_at) }}</span><span>银行流水 {{ result?.ledger?.entries_count || 0 }} 条 · 客户映射 {{ customerMetadata?.entries_count || 0 }} 条</span><span v-if="computation && (result?.ledger || computation.recognition_active || computation.recognition_pending || computation.state === 'waiting' || computation.state === 'running')">正在识别 {{ computation.recognition_active || 0 }} / {{ computation.recognition_workers || 2 }} · 待识别 {{ computation.recognition_pending || 0 }} 封 · {{ computation.state==='waiting' ? '识别空闲后合并更新匹配，当前保留上次结果。' : computation.state==='running' ? '正在计算匹配' : '匹配空闲' }}</span>
+        <el-popover trigger="click" placement="bottom" :width="280">
+          <template #reference><el-button link :icon="QuestionFilled" aria-label="处理说明" /></template>
+          <p>使用已保存结果；邮件付款信息变化后统一更新匹配，搜索、排序和翻页不会重新计算。</p>
+        </el-popover>
+      </div>
       <el-alert v-if="computation?.stale && result?.rows.length" title="正在显示上次成功的结果，可继续查看；更新完成前不能确认或回写。" type="info" :closable="false" />
       <el-alert v-if="computation?.state==='failed'" :title="computation.error" type="warning" :closable="false" show-icon><el-button link type="primary" :disabled="busy" @click="retryMatches">重试更新</el-button></el-alert>
       <el-alert v-if="sourceError" :title="sourceError" type="warning" :closable="false" show-icon><p>上次成功数据保留，当前列表仍可查看。</p><el-button link @click="sourcesOpen=true">查看来源设置</el-button></el-alert>
@@ -40,7 +44,7 @@
         <el-table v-if="writebackIssues.length" :data="writebackIssues" max-height="240" empty-text="无失败记录"><el-table-column prop="ref" label="收款编号" min-width="150" /><el-table-column prop="status" label="状态" width="120" /><el-table-column prop="message" label="处理说明" min-width="240" /></el-table>
       </template>
 
-      <div class="receipt-list-tools"><div class="review-tabs" role="tablist" aria-label="核对状态筛选"><button v-for="item in reviewTabs" :key="item.value" role="tab" :aria-selected="reviewFilter===item.value" :disabled="mutating" @click="reviewFilter=item.value">{{ $platformText(item.label) }} <span>{{ item.count }}</span></button></div><form class="compact-search" @submit.prevent="applySearch"><el-input v-model="keywordDraft" clearable :prefix-icon="Search" maxlength="200" placeholder="流水号、付款人或银行摘要" aria-label="搜索流水号付款人或摘要" :disabled="mutating" @clear="applySearch" /><el-button text :aria-expanded="advancedOpen" @click="advancedOpen=!advancedOpen">更多筛选<el-icon><ArrowDown/></el-icon></el-button></form></div>
+      <div class="receipt-list-tools"><div class="review-tabs" role="group" aria-label="核对状态筛选"><button v-for="item in reviewTabs" :key="item.value" type="button" :aria-pressed="reviewFilter===item.value" :disabled="mutating" @click="reviewFilter=item.value">{{ $platformText(item.label) }} <span>{{ item.count }}</span></button></div><form class="compact-search" @submit.prevent="applySearch"><el-input v-model="keywordDraft" clearable :prefix-icon="Search" maxlength="200" placeholder="流水号、付款人或银行摘要" aria-label="搜索流水号付款人或摘要" :disabled="mutating" @clear="applySearch" /><el-button text :aria-expanded="advancedOpen" @click="advancedOpen=!advancedOpen">更多筛选<el-icon><ArrowDown/></el-icon></el-button></form></div>
       <div v-if="advancedOpen" class="advanced-filters"><label>收款范围<el-select v-model="scope" aria-label="收款状态" :disabled="mutating"><el-option label="未识别收款" value="unidentified"/><el-option label="未结清收款" value="unclosed"/><el-option label="全部收款" value="all"/></el-select></label><label>付款日期允许相差<el-select v-model="dayWindow" aria-label="日期容差天数" :disabled="mutating"><el-option v-for="days in 7" :key="days" :label="`前后 ${days} 天`" :value="days"/></el-select></label><label>匹配分数<el-select v-model="minimumScore" aria-label="最低匹配分数" :disabled="mutating"><el-option label="全部分数" :value="0"/><el-option label="70 分及以上" :value="70"/><el-option label="90 分及以上" :value="90"/></el-select></label><label>排列顺序<el-select v-model="sortBy" aria-label="排列顺序" :disabled="mutating"><el-option label="匹配分从高到低" value="score"/><el-option label="流水原始顺序" value="source"/></el-select></label><el-button text :disabled="mutating" @click="resetFilters">重置条件</el-button></div>
       <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon><span v-if="result?.ledger">当前显示上次成功结果。</span><el-button link :disabled="busy" @click="refresh()">重新加载</el-button></el-alert>
       <div class="results-caption"><strong>{{ result?.total_rows.toLocaleString() || 0 }} 笔筛选结果</strong><span v-if="result?.ledger?.skipped">{{ result.ledger.skipped }} 行无有效日期或金额，已跳过</span></div>
@@ -53,7 +57,7 @@
         <el-table-column label="操作" width="125" fixed="right"><template #default="{ row }"><el-button link type="primary" @click.stop="selectRow(row)">{{ row.review.state === 'confirmed' ? '查看已确认' : row.candidates.length ? '核对' : '查看' }}</el-button></template></el-table-column>
       </el-table>
     </div>
-    <div class="pagination"><el-pagination :current-page="page" :page-size="50" :total="result?.total_rows || 0" layout="prev, pager, next" :pager-count="5" :disabled="mutating" @current-change="changePage" /></div>
+    <div v-if="page > 1 || (result?.total_rows || 0) > 50" class="pagination"><el-pagination :current-page="page" :page-size="50" :total="result?.total_rows || 0" layout="prev, pager, next" :pager-count="5" :disabled="mutating" @current-change="changePage" /></div>
     </section>
     <el-drawer v-model="reviewOpen" :with-header="false" size="min(1180px, 96vw)" class="receipt-review-drawer" :close-on-click-modal="!mutating" :close-on-press-escape="!mutating" destroy-on-close>
       <ReceiptReview v-if="selected" :row="selected" :busy="mutating" :stale="stale" :expanded="expanded" :preferred-mail-id="preferredMailId" :preferred-payment-id="preferredPaymentId" @close="reviewOpen=false" @expand="expandCandidates" @review="review" @open-mail="openMail" />
@@ -64,7 +68,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { Download, Refresh, Upload, Search, ArrowDown, Setting } from '@element-plus/icons-vue'
+import { Download, Refresh, Upload, Search, ArrowDown, Setting, QuestionFilled } from '@element-plus/icons-vue'
 import ReceiptReview from './ReceiptReview.vue'
 import CustomerMapping from './CustomerMapping.vue'
 import BankLedgerPreview from './BankLedgerPreview.vue'
@@ -416,42 +420,44 @@ defineExpose({ refresh, openMail, openReceipt })
 </style>
 
 <style scoped>
-.bank-inline-form{margin:22px 0}.bank-inline-form input[type=file]{max-width:100%}.workspace-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.snapshot-status{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:18px 0 8px;font-size:13px;color:var(--ink-muted)}.receipt-list-tools{display:flex;align-items:center;justify-content:space-between;gap:24px;margin:28px 0 20px}.review-tabs{display:flex;align-items:center;gap:8px;overflow:auto}.review-tabs button{appearance:none;border:0;background:none;padding:12px 14px;white-space:nowrap;font-size:14px;color:var(--ink);border-bottom:2px solid transparent;cursor:pointer}.review-tabs button[aria-selected=true]{color:var(--accent);background:var(--accent-soft,#edf4ff);border-color:var(--accent);font-weight:600}.review-tabs span{margin-left:5px;font-variant-numeric:tabular-nums}.compact-search{display:flex;align-items:center;gap:12px;min-width:320px;max-width:520px;flex:1}.compact-search .el-input{flex:1}.compact-search .el-button{margin:0}.mapping-clue{display:inline-block;margin-top:6px;color:var(--accent);font-size:12px}.source-backup{border-top:1px solid var(--border);padding-top:20px}.source-backup .customer-file-backup{display:flex;align-items:end;gap:20px;flex-wrap:wrap}.source-backup label{max-width:260px}.review-workspace>.workspace-heading{margin-bottom:6px}.review-workspace>.el-alert{margin:12px 0}.receipt-source-dialog .online-sources{margin-top:22px}
-@media(max-width:1100px){.receipt-list-tools{align-items:stretch;flex-direction:column;gap:14px}.compact-search{max-width:none;width:100%}}
-@media(max-width:700px){.workspace-actions{gap:8px;width:100%}.workspace-actions>.el-button{flex:1;margin:0}.workspace-actions>.el-dropdown{width:100%}.workspace-actions>.el-dropdown>.el-button{width:100%}.snapshot-status{gap:10px}.compact-search{min-width:0}.review-tabs button{padding:12px 10px;font-size:13px}.receipt-list-tools{margin-top:22px}.source-backup input[type=file]{max-width:100%}}
+.bank-inline-form{margin:22px 0}.bank-inline-form input[type=file]{max-width:100%}.workspace-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.snapshot-status{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:18px 0 8px;font-size:13px;color:var(--ink-muted)}.mapping-clue{display:inline-block;margin-top:6px;color:var(--accent);font-size:12px}.source-backup{border-top:1px solid var(--border);padding-top:20px}.source-backup .customer-file-backup{display:flex;align-items:end;gap:20px;flex-wrap:wrap}.source-backup label{max-width:260px}.review-workspace>.workspace-heading{margin-bottom:6px}.review-workspace>.el-alert{margin:12px 0}.receipt-source-dialog .online-sources{margin-top:22px}
+
+@media(max-width:700px){.workspace-actions{gap:8px;width:100%}.workspace-actions>.el-button{flex:1;margin:0}.workspace-actions>.el-dropdown{width:100%}.workspace-actions>.el-dropdown>.el-button{width:100%}.source-backup input[type=file]{max-width:100%}}
 </style>
 
 <style scoped>
 :global(.receipt-source-dialog){height:min(880px,calc(100dvh - 48px));max-height:calc(100dvh - 48px);margin:auto!important}:global(.receipt-source-dialog .el-dialog__body){min-height:0;overflow:auto;overscroll-behavior:contain}
 
-/* v4 - 1:1 redesign: the four existing review tabs become metric cards.
-   Labels and counts are the shipped data; nothing new is rendered. */
-.ds-scope .receipt-list-tools { display:flex; flex-direction:column; align-items:stretch; gap:14px; margin:22px 0 18px; }
-.ds-scope .review-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; overflow:visible; }
-.ds-scope .review-tabs button {
-  display:flex; flex-direction:column; align-items:flex-start; gap:8px;
-  min-height:88px; padding:14px 16px;
-  border:1px solid var(--ds-border); border-bottom:1px solid var(--ds-border);
-  border-radius:8px; background:#fff; box-shadow:var(--ds-shadow-1);
-  color:var(--ds-muted); font-size:12px; font-weight:500; line-height:1.4;
-  white-space:normal; text-align:left;
-  transition:border-color .15s ease, box-shadow .15s ease;
+.receipt-list-tools {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:12px 20px; margin:16px 0 12px;
 }
-.ds-scope .review-tabs button > span {
-  margin:0; color:var(--ds-text); font-size:28px; font-weight:700; line-height:1;
-  font-variant-numeric:tabular-nums; letter-spacing:-.02em;
+.review-tabs { display:flex; flex-wrap:wrap; gap:6px; }
+.review-tabs button {
+  display:flex; align-items:center; justify-content:center; gap:7px; min-height:36px;
+  border:1px solid transparent; padding:6px 10px; border-radius:6px; background:transparent;
+  color:var(--ds-text-2); font:inherit; font-size:14px; cursor:pointer;
 }
-.ds-scope .review-tabs button[aria-selected=true] {
-  border-color:var(--ds-primary); background:var(--ds-primary-50);
-  box-shadow:inset 3px 0 0 var(--ds-primary);
-  color:var(--ds-text-2); font-weight:600;
+.review-tabs button:hover { background:var(--ds-primary-50); }
+.review-tabs button[aria-pressed=true] {
+  color:var(--ds-primary); font-weight:600; border-color:var(--ds-primary-100); background:var(--ds-primary-50);
 }
-.ds-scope .review-tabs button[aria-selected=true] > span { color:var(--ds-primary); }
-.ds-scope .review-tabs button:hover:not([aria-selected=true]) { border-color:var(--ds-primary-100); }
-.ds-scope .compact-search { min-width:0; max-width:none; width:100%; }
-.ds-scope .results-caption { border-top:1px solid var(--ds-border); padding-top:14px; margin-top:16px; }
+.review-tabs button:disabled { cursor:wait; opacity:.7; }
+.review-tabs span { font-weight:600; font-variant-numeric:tabular-nums; }
+.compact-search { display:flex; align-items:center; gap:8px; flex:1 1 350px; max-width:540px; min-width:0; }
+.compact-search .el-input { flex:1; min-width:0; }
+.compact-search .el-button { margin:0; }
+.ds-scope .results-caption { border-top:1px solid var(--ds-border); padding-top:10px; margin:12px 0 8px; }
 .ds-scope .review-workspace { border-color:var(--ds-border); border-radius:10px; box-shadow:var(--ds-shadow-1); }
-.ds-scope .snapshot-status { color:var(--ds-muted); }
-@media (max-width:900px) { .ds-scope .review-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media (max-width:480px) { .ds-scope .review-tabs { grid-template-columns:1fr; } .ds-scope .review-tabs button { min-height:72px; } }
+.ds-scope .snapshot-status { color:var(--ds-muted); gap:6px 14px; margin:12px 0; }
+@media (max-width:1100px) {
+  .compact-search { max-width:none; }
+}
+@media (max-width:700px) {
+  .table-scroll :deep(.el-table__empty-text) { width:100%; padding:12px; line-height:1.6; }
+  .ds-scope .snapshot-status { gap:6px; font-size:12px; }
+  .review-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; }
+  .review-tabs button { font-size:13px; padding:6px 4px; }
+  .compact-search .el-button { padding-inline:4px; }
+}
 </style>

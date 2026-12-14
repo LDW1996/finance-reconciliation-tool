@@ -23,7 +23,9 @@
         </nav>
         <ModuleTitle class="compact-module-title" :icon="Box">iLog</ModuleTitle>
       </header>
-      <UnlockView v-if="can('ilog') && (page==='unlock'||page==='accounts'||page==='history')" :view="page" @navigate="navigate"/>
+      <KeepAlive>
+        <UnlockView v-if="page==='unlock'||page==='accounts'||page==='history'" :view="page" @navigate="navigate"/>
+      </KeepAlive>
       <IlogRetentionSettings v-if="page==='retention'"/>
     </div>
   </template>
@@ -84,7 +86,12 @@ void initialize()
 .platform-account > span { overflow: hidden; max-width: 100px; text-overflow: ellipsis; }
 .platform-logout.el-button { height: 34px; margin: 0; padding: 0 12px; border-color: #e1e5eb; color: #505a68; font-size: 13px; border-radius: 6px; }
 .platform-logout.el-button:hover { border-color: #bed3ea; background: #f6f9fd; color: #0066cc; }
-@media (max-width: 1250px) {
+@media (min-width: 1001px) and (max-width: 1250px) {
+  .platform-header.product-bar { column-gap: 16px; padding-inline: 20px; }
+  .platform-header .platform-nav button { padding-inline: 9px; }
+  .platform-session { gap: 12px; padding-left: 14px; }
+}
+@media (max-width: 1000px) {
   .platform-header.product-bar { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding: 16px 24px 0; }
   .platform-header .platform-nav { grid-column: 1 / -1; grid-row: 2; margin-top: 12px; padding: 0 0 12px; }
   .platform-session { grid-column: 2; grid-row: 1; }

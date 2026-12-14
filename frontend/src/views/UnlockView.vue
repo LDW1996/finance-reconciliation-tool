@@ -367,7 +367,7 @@
 <script setup lang="ts">
 import { platformText } from '../platformLocale'
 import StatusBadge from '../components/StatusBadge.vue'
-import { computed, nextTick, ref, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, nextTick, ref, onBeforeUnmount, onDeactivated, onMounted, watch } from 'vue'
 import axios from 'axios'
 import UnlockAccountsTable from '../components/unlock/UnlockAccountsTable.vue'
 import BillInspectionTable from '../components/unlock/BillInspectionTable.vue'
@@ -539,9 +539,22 @@ const voyageColumns = computed(() => [
 const now=ref(Date.now()),expiryTimer=setInterval(()=>{now.value=Date.now()},1000)
 const expired=computed(()=>!preview.value || !Number.isFinite(Date.parse(preview.value.expires_at)) || Date.parse(preview.value.expires_at)<=now.value)
 const canExecuteVoyage=computed(()=>!!preview.value?.token && preview.value.can_execute && !!preview.value.groups.length && !preview.value.issues.length && !expired.value && signature.value===previewSignature.value && voyageAcknowledged.value)
-watch(signature,()=>{preview.value=null;previewSignature.value='';groupKey.value='';voyageAcknowledged.value=false;reviewOpen.value=false;reviewAcknowledged.value=false},{flush:'sync'})
+let reviewVersion = 0
+function resetReview() {
+  ++reviewVersion
+  preview.value = null
+  previewSignature.value = ''
+  groupKey.value = ''
+  voyageAcknowledged.value = false
+  reviewOpen.value = false
+  reviewAcknowledged.value = false
+}
+watch(signature, resetReview, { flush: 'sync' })
+onDeactivated(resetReview)
+
 async function queryVoyages() {
   if (busy.value || previewLoading.value || invalidCount.value || !total.value || total.value > 2000 || !selectedAccount.value) return
+  const version = reviewVersion
   const requested = signature.value
   preview.value = null
   voyageAcknowledged.value = false
@@ -553,7 +566,7 @@ async function queryVoyages() {
       fee_bills: parsed.value.fee,
       order_bills: parsed.value.order,
     }, { headers: accountHeaders })
-    if (disposed || requested !== signature.value) return
+    if (disposed || version !== reviewVersion || requested !== signature.value) return
     preview.value = data
     previewSignature.value = requested
     groupKey.value = data.groups[0]?.key || ''
@@ -561,7 +574,7 @@ async function queryVoyages() {
     await nextTick()
     voyageHeading.value?.focus()
   } catch {
-    if (requested === signature.value) ElMessage.error('航次查询失败，请重新查询后核对')
+    if (!disposed && version === reviewVersion && requested === signature.value) ElMessage.error('航次查询失败，请重新查询后核对')
   } finally {
     previewLoading.value = false
   }
@@ -598,6 +611,20 @@ let currentTaskId = ''
 const busy = computed(() => submitting.value || resetting.value || taskState.value === 'running' || taskState.value === 'paused')
 const paused = computed(() => taskState.value === 'paused')
 const filter = ref<'all' | 'success' | 'attention' | 'unfinished' | 'cancelled'>('all')
+// Only retain unsubmitted text within the current iLog workspace.
+const drafts = new Map<string, Record<Kind, string>>()
+const draftKey = (account: string, range: string) => JSON.stringify([account, range])
+watch([accountId, scope], ([account, range], [oldAccount, oldRange]) => {
+  // A first account can be added after the user has already pasted bills.
+  if (taskId.value || (!oldAccount && account && oldRange === range)) return
+  const previous = draftKey(oldAccount, oldRange)
+  const key = draftKey(account, range)
+  if (input.value.fee || input.value.order) drafts.set(previous, input.value)
+  else drafts.delete(previous)
+  input.value = drafts.get(key) ?? { fee: '', order: '' }
+  drafts.delete(key)
+}, { flush: 'sync' })
+
 const inputFolded = ref(false)
 const progressHeading = ref<HTMLElement | null>(null)
 const rowDetailIndex = ref<number | null>(null)
@@ -794,6 +821,8 @@ async function removeAccount(account: Account) {
     await axios.delete(`/api/ilog/accounts/${encodeURIComponent(account.id)}`, { headers: accountHeaders })
     accounts.value = accounts.value.filter(a => a.id !== account.id)
     if (accountId.value === account.id) accountId.value = accounts.value[0]?.id || ''
+    drafts.delete(draftKey(account.id, 'bill'))
+    drafts.delete(draftKey(account.id, 'voyage'))
     ElMessage.success('账号已删除')
   } catch { ElMessage.error('删除失败，请检查本地服务后重试。') }
 }

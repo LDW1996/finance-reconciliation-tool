@@ -27,72 +27,96 @@
 
       <div class="layout-grid">
         <div class="work-column">
-        <section class="panel upload-panel single-upload" :aria-label="t('uploadLabel')">
-          <FileDrop
-            :title="t('workbookTitle')"
-            :file="workbook"
-            :company-code="companyCodeText"
-            :checking="isInspecting"
-            :checking-text="t('dropStatusChecking')"
-            :replace-text="t('replaceFile')"
-            :uploaded-text="t('uploaded')"
-            :pending-text="t('pendingUpload')"
-            :upload-prompt="t('uploadPrompt')"
-            :supported-text="t('supportedFiles')"
-            :filename-label="t('filename')"
-            :not-selected-text="t('notSelected')"
-            :company-code-label="t('companyCode')"
-            :identify-after-text="t('identifyAfter')"
-            @selected="handleFileSelected"
-          />
-        </section>
-      <section class="panel inspection-panel" :aria-label="t('inspection')">
-        <div class="inspection-header">
-          <h2>{{ t('inspection') }}</h2>
-          <StatusBadge v-if="!inspectionReport && !isInspecting" tone="neutral" :label="t('waitingUpload')" />
-          <StatusBadge v-else-if="isInspecting" tone="warning" :label="t('checking')" />
-          <StatusBadge v-else-if="inspectionReport?.valid" tone="success" :label="t('passed')" />
-          <StatusBadge v-else tone="danger" :label="t('invalid')" />
-        </div>
+          <section class="panel upload-panel single-upload" :aria-label="t('uploadLabel')">
+            <FileDrop
+              :title="t('workbookTitle')"
+              :file="workbook"
+              :disabled="isAnalyzing"
+              :company-code="companyCodeText"
+              :checking="isInspecting"
+              :checking-text="t('dropStatusChecking')"
+              :replace-text="t('replaceFile')"
+              :uploaded-text="t('uploaded')"
+              :pending-text="t('pendingUpload')"
+              :upload-prompt="t('uploadPrompt')"
+              :supported-text="t('supportedFiles')"
+              :filename-label="t('filename')"
+              :not-selected-text="t('notSelected')"
+              :company-code-label="t('companyCode')"
+              :identify-after-text="t('identifyAfter')"
+              @selected="handleFileSelected"
+            />
+          </section>
+          <section v-if="result" class="panel result-column" aria-live="polite">
+            <div class="result-head">
+              <h2>{{ outputMode === 'marked' ? t('markedResult') : t('analysisResult') }}</h2>
+              <el-button type="primary" :icon="Download" @click="downloadResult">
+                {{ outputMode === 'marked' ? t('downloadMarked') : t('downloadDetailed') }}
+              </el-button>
+            </div>
+            <div class="ds-metric-row ds-result-metrics">
+              <MetricCard :label="t('processedDetails')" :value="result.total + ' ' + t('rows')" />
+              <MetricCard :label="t('matchSuccess')" :value="result.matchedAllocations + ' ' + t('allocationRows') + ' ' + result.matched + ' ' + t('rows')" />
+              <MetricCard :label="t('exactMatch')" :value="result.exactAllocations + ' ' + t('items')" />
+              <MetricCard :label="t('toleranceMatch')" :value="result.toleranceAllocations + ' ' + t('items')" />
+              <MetricCard :label="t('amountDifference')" tone="danger" :value="result.differenceAllocations + ' ' + t('allocationRows') + ' ' + result.differences + ' ' + t('rows')" />
+              <MetricCard :label="t('unmatched')" tone="warning" :value="result.unmatchedAllocations + ' ' + t('allocationRows') + ' ' + result.unmatched + ' ' + t('rows')" />
+            </div>
+            <p class="result-context">{{ t('companyCode') }} · {{ companyCodeText }}</p>
+            <el-alert v-for="item in inspectionReport?.warnings" :key="item" class="message" type="warning" :title="item" :closable="false" show-icon />
+          </section>
+          <section v-else-if="isAnalyzing" class="panel status-column" role="status">
+            <h2>{{ t('process') }}</h2>
+            <el-steps :active="activeStep" finish-status="success" align-center>
+              <el-step v-for="step in analyzingSteps" :key="step" :title="step" />
+            </el-steps>
+          </section>
+          <section v-else-if="workbook" class="panel inspection-panel" :aria-label="t('inspection')">
+            <div class="inspection-header">
+              <h2>{{ t('inspection') }}</h2>
+              <StatusBadge v-if="!inspectionReport && !isInspecting" tone="warning" :label="t('fieldsRequired')" />
+              <StatusBadge v-else-if="isInspecting" tone="warning" :label="t('checking')" />
+              <StatusBadge v-else-if="inspectionReport?.valid" tone="success" :label="t('passed')" />
+              <StatusBadge v-else tone="danger" :label="t('invalid')" />
+            </div>
 
-        <el-skeleton v-if="isInspecting" :rows="3" animated />
-        <div v-else-if="!inspectionReport" class="quiet-state" role="status"><el-icon><Checked /></el-icon><p>{{ t('emptyInspection') }}</p></div>
-        <div v-else class="inspection-content">
-          <div class="ds-metric-row">
-            <MetricCard :label="t('recognizeCompanies')" :value="inspectionReport.companyCodes.join(' / ') || '-'" />
-            <MetricCard :label="t('detailRows')" :value="inspectionReport.rowCount + ' ' + t('rows')" />
-            <MetricCard :label="t('allocationCount')" :value="inspectionReport.allocationCount + ' ' + t('items')" />
-          </div>
+            <el-skeleton v-if="isInspecting" :rows="3" animated />
+            <div v-else-if="inspectionReport" class="inspection-content">
+              <div class="ds-metric-row">
+                <MetricCard :label="t('recognizeCompanies')" :value="inspectionReport.companyCodes.join(' / ') || '-'" />
+                <MetricCard :label="t('detailRows')" :value="inspectionReport.rowCount + ' ' + t('rows')" />
+                <MetricCard :label="t('allocationCount')" :value="inspectionReport.allocationCount + ' ' + t('items')" />
+              </div>
 
-          <el-alert
-            v-if="inspectionReport.valid"
-            type="success"
-            :title="t('inspectionPassed')"
-            :closable="false"
-            show-icon
-          />
+              <el-alert
+                v-if="inspectionReport.valid && !rulesChanged"
+                type="success"
+                :title="t('inspectionPassed')"
+                :closable="false"
+                show-icon
+              />
 
-          <el-alert
-            v-for="item in inspectionReport.errors"
-            :key="item"
-            class="message"
-            type="error"
-            :title="item"
-            :closable="false"
-            show-icon
-          />
+              <el-alert
+                v-for="item in inspectionReport.errors"
+                :key="item"
+                class="message"
+                type="error"
+                :title="item"
+                :closable="false"
+                show-icon
+              />
 
-          <el-alert
-            v-for="item in inspectionReport.warnings"
-            :key="item"
-            class="message"
-            type="warning"
-            :title="item"
-            :closable="false"
-            show-icon
-          />
-        </div>
-      </section>
+              <el-alert
+                v-for="item in inspectionReport.warnings"
+                :key="item"
+                class="message"
+                type="warning"
+                :title="item"
+                :closable="false"
+                show-icon
+              />
+            </div>
+          </section>
         </div>
         <aside class="panel settings-panel" :aria-label="t('matchingRules')">
           <div class="section-title-row">
@@ -127,8 +151,10 @@
             </el-form-item>
           </el-form>
 
+          <el-alert v-if="rulesChanged && !result" :title="t('rulesChanged')" type="info" :closable="false" show-icon />
           <el-button
             class="analyze-button"
+            :plain="!!result"
             type="primary"
             size="large"
             :icon="Cpu"
@@ -136,7 +162,7 @@
             :disabled="!canAnalyze"
             @click="handleAnalyze"
           >
-            {{ t('startAnalysis') }}
+            {{ t(result ? 'reanalyze' : 'startAnalysis') }}
           </el-button>
 
           <details class="standard-box">
@@ -160,33 +186,6 @@
         </aside>
       </div>
 
-      <section class="panel status-panel" :aria-label="`${t('process')} / ${t('analysisResult')}`">
-        <div class="status-column">
-          <h2>{{ t('process') }}</h2>
-          <el-steps :active="activeStep" finish-status="success" align-center>
-            <el-step v-for="step in displaySteps" :key="step" :title="step" />
-          </el-steps>
-        </div>
-
-        <div class="result-column">
-          <h2>{{ outputMode === 'marked' ? t('markedResult') : t('analysisResult') }}</h2>
-          <div v-if="!result" class="quiet-state result-empty" role="status"><el-icon><Document /></el-icon><p>{{ resultEmptyText }}</p></div>
-          <div v-else class="result-box">
-            <div class="result-title">{{ t('analysisDone') }}</div>
-            <div class="ds-metric-row ds-result-metrics">
-              <MetricCard :label="t('processedDetails')" :value="result.total + ' ' + t('rows')" />
-              <MetricCard :label="t('matchSuccess')" :value="result.matchedAllocations + ' ' + t('allocationRows') + ' ' + result.matched + ' ' + t('rows')" />
-              <MetricCard :label="t('exactMatch')" :value="result.exactAllocations + ' ' + t('items')" />
-              <MetricCard :label="t('toleranceMatch')" :value="result.toleranceAllocations + ' ' + t('items')" />
-              <MetricCard :label="t('amountDifference')" tone="danger" :value="result.differenceAllocations + ' ' + t('allocationRows') + ' ' + result.differences + ' ' + t('rows')" />
-              <MetricCard :label="t('unmatched')" tone="warning" :value="result.unmatchedAllocations + ' ' + t('allocationRows') + ' ' + result.unmatched + ' ' + t('rows')" />
-            </div>
-            <el-button type="primary" plain :icon="Download" @click="downloadResult">
-              {{ outputMode === 'marked' ? t('downloadMarked') : t('downloadDetailed') }}
-            </el-button>
-          </div>
-        </div>
-      </section>
     </section>
   </main>
   </el-config-provider>
@@ -196,8 +195,8 @@
 import StatusBadge from '../components/StatusBadge.vue'
 import MetricCard from '../components/MetricCard.vue'
 import ModuleTitle from '../components/ModuleTitle.vue'
-import { computed, ref, watch } from 'vue'
-import { Brush, Checked, Cpu, DataAnalysis, Document, Download, QuestionFilled } from '@element-plus/icons-vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { Brush, Cpu, DataAnalysis, Document, Download, QuestionFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import en from 'element-plus/es/locale/lang/en'
 import id from 'element-plus/es/locale/lang/id'
@@ -236,36 +235,36 @@ const isAnalyzing = ref(false)
 const isInspecting = ref(false)
 const errorMessage = ref('')
 const activeStep = ref(0)
-const result = ref<AnalyzeSummary | null>(null)
+type OutputMode = typeof outputMode.value
+const results = shallowRef<Partial<Record<OutputMode, AnalyzeSummary>>>({})
+const result = computed(() => results.value[outputMode.value])
+const rulesChanged = ref(false)
 const inspectionReport = ref<InspectReport | null>(null)
+let inspectionVersion = 0
 
-watch(language, () => {
-  if (workbook.value && !isAnalyzing.value) void inspectWorkbook()
+watch([matchField, amountField, tolerance, language], () => {
+  if (Object.keys(results.value).length) rulesChanged.value = true
+  results.value = {}
+  errorMessage.value = ''
 })
 
-const pendingSteps = computed(() => ['pendingExcel', 'pendingCheck', 'pendingAnalysis', 'pendingGenerate', 'downloadable'].map(t))
-const readySteps = computed(() => ['excelUploaded', 'passed', 'pendingAnalysis', 'pendingGenerate', 'downloadable'].map(t))
+// Only column changes require another workbook read. Discard late checks even
+// if the user edits a column name and then restores its original value.
+watch([workbook, matchField, amountField, language], ([file], previous, onCleanup) => {
+  const version = ++inspectionVersion
+  inspectionReport.value = null
+  isInspecting.value = !!file && !!matchField.value.trim() && !!amountField.value.trim()
+  if (!isInspecting.value) return
+  const timer = window.setTimeout(() => void inspectWorkbook(version), file === previous[0] ? 300 : 0)
+  onCleanup(() => window.clearTimeout(timer))
+})
+
 const analyzingSteps = computed(() => ['readingExcel', 'validatingFields', 'matchingData', 'generating', 'completed'].map(t))
-const invalidSteps = computed(() => ['excelUploaded', 'checkFailed', 'fixAccording', 'reupload', 'downloadable'].map(t))
-const displaySteps = computed(() => {
-  if (isAnalyzing.value || result.value) return analyzingSteps.value
-  if (!workbook.value) return pendingSteps.value
-  if (inspectionReport.value?.valid) return readySteps.value
-  if (inspectionReport.value && !inspectionReport.value.valid) return invalidSteps.value
-  return [t('excelUploaded'), t('checkingTable'), t('pendingAnalysis'), t('pendingGenerate'), t('downloadable')]
-})
-const resultEmptyText = computed(() => {
-  if (!workbook.value) return t('noWorkbook')
-  if (isInspecting.value) return t('checkingContent')
-  if (inspectionReport.value && !inspectionReport.value.valid) return t('invalidAdvice')
-  if (inspectionReport.value?.valid) return t('readyAdvice')
-  return t('uploadAutoCheck')
-})
 const canAnalyze = computed(() =>
   workbook.value
   && inspectionReport.value?.valid
-  && matchField.value
-  && amountField.value
+  && matchField.value.trim()
+  && amountField.value.trim()
   && Number.isFinite(tolerance.value)
   && tolerance.value >= 0
   && !isAnalyzing.value
@@ -280,31 +279,24 @@ const companyCodeText = computed(() => {
 function handleMenuSelect(index: string) {
   if (index !== 'detailed' && index !== 'marked') return
   outputMode.value = index
-  result.value = null
   errorMessage.value = ''
-  activeStep.value = 0
 }
 
-async function handleFileSelected(file: File) {
+function handleFileSelected(file: File) {
+  if (isAnalyzing.value) return
   workbook.value = file
-  inspectionReport.value = null
-  result.value = null
+  results.value = {}
+  rulesChanged.value = false
   errorMessage.value = ''
-  activeStep.value = 0
-  await inspectWorkbook()
 }
 
-async function inspectWorkbook() {
+async function inspectWorkbook(version: number) {
   if (!workbook.value) return
-  const currentFile = workbook.value
-  const currentLocale = language.value
-  inspectionReport.value = null
-  isInspecting.value = true
   try {
-    const report = await inspectCombinedExcel(currentFile, matchField.value, amountField.value, currentLocale)
-    if (workbook.value === currentFile && language.value === currentLocale) inspectionReport.value = report
+    const report = await inspectCombinedExcel(workbook.value, matchField.value, amountField.value, language.value)
+    if (version === inspectionVersion) inspectionReport.value = report
   } catch {
-    if (workbook.value !== currentFile || language.value !== currentLocale) return
+    if (version !== inspectionVersion) return
     inspectionReport.value = {
       valid: false,
       errors: [t('inspectionFailed')],
@@ -315,16 +307,19 @@ async function inspectWorkbook() {
       requiredColumns: ['公司代码or伙伴公司', '分配', '原币金额'],
     }
   } finally {
-    if (workbook.value === currentFile && language.value === currentLocale) isInspecting.value = false
+    if (version === inspectionVersion) isInspecting.value = false
   }
 }
 
 async function handleAnalyze() {
-  if (!workbook.value) return
+  if (!workbook.value || !canAnalyze.value) return
   const currentFile = workbook.value
   const currentMode = outputMode.value
   errorMessage.value = ''
-  result.value = null
+  const version = inspectionVersion
+  const remaining = { ...results.value }
+  delete remaining[currentMode]
+  results.value = remaining
   isAnalyzing.value = true
   activeStep.value = 1
 
@@ -334,12 +329,13 @@ async function handleAnalyze() {
 
   try {
     const analyzed = await analyzeCombinedExcel(currentFile, matchField.value, amountField.value, tolerance.value, currentMode, language.value)
-    if (workbook.value !== currentFile || outputMode.value !== currentMode) return
-    result.value = analyzed
+    if (inspectionVersion !== version || outputMode.value !== currentMode) return
+    results.value = { ...results.value, [currentMode]: analyzed }
+    rulesChanged.value = false
     activeStep.value = 5
     ElMessage.success(t('analysisDone'))
   } catch (error: any) {
-    if (workbook.value !== currentFile || outputMode.value !== currentMode) return
+    if (inspectionVersion !== version || outputMode.value !== currentMode) return
     activeStep.value = 0
     const detail = error?.response?.data instanceof Blob
       ? await error.response.data.text()
@@ -368,6 +364,7 @@ function downloadResult() {
 </script>
 
 <style scoped>
+.app-shell { min-height: auto; }
 .mode-description { margin: -8px 0 24px; color: var(--el-text-color-secondary); font-size: 14px; line-height: 1.6; }
 .ds-scope .layout-grid { gap: var(--ds-sp-6); }
 .ds-scope .panel { border-radius: var(--ds-radius-card); box-shadow: var(--ds-shadow-1); }
@@ -376,7 +373,14 @@ function downloadResult() {
 .ds-result-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-sp-3); margin-bottom: var(--ds-sp-5); }
 .ds-result-metrics :deep(.ds-metric) { padding: var(--ds-sp-3); }
 .ds-result-metrics :deep(.ds-metric__value) { font-size: 20px; }
-.ds-scope .status-panel { padding-top: var(--ds-sp-6); margin-top: var(--ds-sp-8); }
+.ds-scope .status-column, .ds-scope .result-column {
+  margin-top: 16px; padding: 20px; background: var(--surface); border: 1px solid var(--border);
+}
+.ds-scope .status-column h2 { margin-bottom: 18px; }
+.result-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+.result-context { margin:0; font-size:13px; color:var(--ds-muted); }
+.settings-panel .el-alert { margin-bottom:12px; }
+.work-column :deep(.file-card:has(.has-file)) { padding:16px 20px; gap:12px; }
 .ds-scope .status-column .el-steps { padding-bottom: var(--ds-sp-6); }
 @media (max-width: 760px) { .ds-result-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 420px) { .ds-result-metrics { grid-template-columns: 1fr; } }
@@ -397,6 +401,5 @@ function downloadResult() {
   border-radius: 2px; background: var(--ds-primary);
 }
 .ds-scope .section-title-row { padding-bottom: 14px; border-bottom: 1px solid var(--ds-border); }
-.ds-scope .status-panel { margin-top: 24px; padding-top: 24px; }
-.ds-scope .quiet-state.result-empty { margin-top: 8px; }
+
 </style>

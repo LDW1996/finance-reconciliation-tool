@@ -476,6 +476,11 @@ button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outli
 .ds-scope .el-tabs__item { font-weight: 600; }
 .ds-scope .el-pagination { flex-wrap: wrap; }
 .ds-scope :focus-visible { outline: 2px solid var(--ds-primary); outline-offset: 2px; }
+/* Element Plus draws the input's focus border on its wrapper. */
+.ds-scope .el-input__wrapper.is-focus .el-input__inner:focus-visible { outline: none; }
+@media (forced-colors: active) {
+  .ds-scope .el-input__wrapper.is-focus:has(.el-input__inner:focus-visible) { outline: 2px solid Highlight; }
+}
 .ds-scope .ds-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ds-sp-3); min-height: 160px; padding: var(--ds-sp-6); color: var(--ds-muted); font-size: 13px; text-align: center; }
 
 @media (max-width: 720px) {

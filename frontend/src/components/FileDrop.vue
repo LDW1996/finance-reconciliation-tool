@@ -12,12 +12,13 @@
       <el-upload
         ref="uploadRef"
         :drag="!file"
+        :disabled="disabled"
         :auto-upload="false"
         :show-file-list="false"
         accept=".xlsx,.xls"
         :on-change="handleChange"
       >
-        <el-button v-if="file">{{ replaceText }}</el-button>
+        <el-button v-if="file" :disabled="disabled">{{ replaceText }}</el-button>
         <template v-else>
           <el-icon class="upload-icon"><UploadFilled /></el-icon>
           <div class="upload-text">{{ uploadPrompt }}</div>
@@ -52,6 +53,7 @@ defineProps<{
   title: string
   file: File | null
   companyCode?: string
+  disabled?: boolean
   checking?: boolean
   checkingText: string
   uploadedText: string
