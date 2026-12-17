@@ -438,3 +438,29 @@ def test_reconciliation_workbook_includes_sop_sheets(monkeypatch):
     assert wb["管理费用逐项"]["A2"].value == "基本薪酬"
     assert wb["结构自检"]["F2"].value == "通过"
     wb.close()
+
+
+def test_output_audit_reads_saved_values_and_reports_corrupted_coordinates():
+    from app.profit_center.engine import audit_output
+    spec = next(r for r in REGIONS if r.key == "semarang")
+    book = _fake_report_book(spec, 11, net_month=7, net_accum=7, gross_month=9,
+                             gross_accum=9, mgmt_month=6, mgmt_accum=6,
+                             net25=0, gross25=0, mgmt25=0)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "2026年"
+    for key, value in {"B2": 5, "L5": 0, "L14": 6, "N14": 6, "E31": 6,
+                       "H31": 7, "B31": 9}.items():
+        ws[key] = value
+    def save():
+        stream = io.BytesIO()
+        wb.save(stream)
+        return stream.getvalue()
+    template = save()
+    result = RegionResult(spec.key, spec.label, template)
+    assert not audit_output(result, template, 2026, 11, book, book)["issues"]
+    ws["B2"], ws["N14"], ws["H31"] = 0, 1, 3
+    result.data = save()
+    issues = audit_output(result, template, 2026, 11, book, book)["issues"]
+    assert len(issues) == 3
+    assert all(any("!" + cell + " " in msg for msg in issues) for cell in ("B2", "N14", "H31"))

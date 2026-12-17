@@ -11,64 +11,26 @@
     </header>
     <el-alert v-if="errorMessage" class="pc-alert" type="error" :title="errorMessage" :closable="false" show-icon />
 
-    <div v-loading="configLoading" class="pc-config">
+    <div v-loading="configLoading" @dragover.prevent @drop.prevent class="pc-config">
       <template v-if="activeTab === 'templates'">
         <section class="pc-card">
           <div class="pc-card-head"><h3 class="pc-card-title">{{ $platformText('简表模板管理') }}</h3></div>
-          <div class="pc-card-body">
+          <div class="pc-card-body pc-scroll">
             <p class="pc-hint pc-hint--first">
               {{ $platformText('模板一次上传长期保存，每月上报只需传数据源文件，不必重复上传模板') }}
             </p>
-            <el-upload
-              ref="templateUploadRef"
-              class="pc-upload"
-              drag
-              multiple
-              :auto-upload="false"
-              :disabled="templateWorking || running"
-              :show-file-list="false"
-              accept=".xlsx"
-              :on-change="handleTemplateChange"
-            >
-              <el-icon class="pc-upload-icon"><UploadFilled /></el-icon>
-              <div class="pc-upload-text">{{ $platformText('点击或拖拽模板文件到此处上传') }}</div>
-              <div class="pc-upload-tip">{{ $platformText('可一次选择多份，按文件名自动匹配到对应利润中心') }}</div>
-            </el-upload>
-
-            <table class="pc-table pc-template-table">
-              <thead>
-                <tr>
-                  <th>{{ $platformText('利润中心') }}</th>
-                  <th>{{ $platformText('已保存文件') }}</th>
-                  <th>{{ $platformText('上传时间') }}</th>
-                  <th>{{ $platformText('状态') }}</th>
-                  <th>{{ $platformText('操作') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="slot in templates" :key="slot.key">
-                  <td>{{ slot.label }}<div class="pc-note">{{ slot.template }}</div></td>
-                  <td>{{ slot.uploaded ? slot.stored_name : '—' }}</td>
-                  <td>{{ slot.uploaded ? slot.uploaded_at : '—' }}</td>
-                  <td>
-                    <span :class="slot.uploaded ? 'is-ok' : 'is-bad'">
-                      {{ slot.uploaded ? $platformText('已上传') : $platformText('未上传') }}
-                    </span>
-                  </td>
-                  <td class="pc-template-actions">
-                    <el-button link type="primary" :disabled="templateWorking || running" @click="pickTemplate(slot.key)">{{ $platformText('更换') }}</el-button>
-                    <el-button v-if="slot.uploaded" link type="danger" :disabled="templateWorking || running" @click="handleRemoveTemplate(slot.key)">{{ $platformText('清除') }}</el-button>
-                  </td>
-                </tr>
-              </tbody>
+            <table class="pc-matrix pc-templates">
+              <thead><tr><th>{{ $platformText('利润中心') }}</th><th>{{ $platformText('简表模板') }} (.xlsx)</th><th>{{ $platformText('上传时间') }}</th></tr></thead>
+              <tbody><tr v-for="slot in templates" :key="slot.key">
+                <th scope="row">{{ slot.label }}</th>
+                <td>
+                  <ProfitFileSlot saved :label="slot.label" accept=".xlsx" :disabled="templateWorking || running"
+                    :file="slot.uploaded ? { name: slot.stored_name || slot.template, size: slot.size } : undefined"
+                    @choose="doUploadTemplates([$event], slot.key)" @remove="handleRemoveTemplate(slot.key)" />
+                </td>
+                <td>{{ slot.uploaded_at || '—' }}</td>
+              </tr></tbody>
             </table>
-            <input
-              ref="templateInput"
-              class="pc-hidden-input"
-              type="file"
-              accept=".xlsx"
-              @change="onTemplatePicked"
-            >
           </div>
         </section>
       </template>
@@ -88,55 +50,49 @@
           </span>
         </section>
 
-        <section class="pc-card pc-panel pc-reports">
-          <div class="pc-line">
-            <h3>{{ $platformText('报表清单') }}</h3>
-            <el-button link type="primary" @click="showRequirements = true">{{ $platformText('文件要求') }}</el-button>
-          </div>
-          <el-dialog v-model="showRequirements" :title="$platformText('文件要求')" width="min(520px, 92vw)" append-to-body>
-            <div class="pc-required">
-              <ul>
-                <li v-for="(item, index) in config?.required_files || []" :key="index">{{ item }}</li>
-              </ul>
-              <p v-if="monthTokens" class="pc-hint">{{ $platformText('文件名示例') }} · {{ regions[0]?.report_stem }}{{ monthTokens.prevPeriod }}.XLS / {{ regions[0]?.report_stem }}{{ monthTokens.period }}.XLS</p>
-              <p v-if="config?.templates_note" class="pc-hint">{{ config.templates_note }}</p>
-              <p v-if="config?.optional_reference" class="pc-hint">{{ config.optional_reference }}</p>
+        <div v-if="monthTokens" class="pc-side">
+          <section class="pc-card pc-panel pc-reports">
+            <div class="pc-line">
+              <h3>{{ $platformText('报表清单') }}</h3>
+              <el-button link type="primary" @click="showRequirements = true">{{ $platformText('文件要求') }}</el-button>
             </div>
-          </el-dialog>
-          <el-upload ref="uploadRef" class="pc-upload" drag multiple :auto-upload="false"
-            :disabled="running || !config || !monthTokens" :show-file-list="false"
-            accept=".xlsx,.xls,.xlsm" :on-change="handleFileChange">
-            <el-icon class="pc-upload-icon"><UploadFilled /></el-icon>
-            <div>
-              <div class="pc-upload-text">{{ $platformText('选择或拖拽报表到这里') }}</div>
-              <div class="pc-upload-tip">{{ $platformText('支持多文件，可多次选择追加') }}</div>
+            <p class="pc-hint">{{ $platformText('按地区和月份点击或拖入文件，文件名不限。每格一份，点击文件名查看信息。') }}</p>
+            <el-dialog v-model="showRequirements" :title="$platformText('文件要求')" width="min(520px, 92vw)" append-to-body>
+              <p>{{ $platformText('四地源报表') }} · .xls (BIFF8)</p>
+              <p>{{ $platformText('印尼汇总表') }} / {{ $platformText('财务手工比对版') }} · .xlsx / .xlsm</p>
+              <p>{{ $platformText('文件归属由上传位置决定，请核对地区和月份。') }}</p>
+            </el-dialog>
+            <div class="pc-scroll">
+              <table class="pc-matrix pc-uploads">
+                <thead><tr>
+                  <th>{{ $platformText('利润中心') }}</th>
+                  <th>{{ $platformText('上月') }} · {{ monthTokens.prevPeriod }}</th>
+                  <th>{{ $platformText('本月') }} · {{ monthTokens.period }}</th>
+                </tr></thead>
+                <tbody><tr v-for="row in reportChecklist" :key="row.label">
+                  <th scope="row">{{ row.label }}</th>
+                  <td v-for="key in row.keys" :key="key || 'none'">
+                    <ProfitFileSlot v-if="key" v-bind="slotProps(key)" @choose="assign(key, $event)" @remove="delete files[key]" />
+                    <span v-else>{{ $platformText('无需上传') }}</span>
+                  </td>
+                </tr></tbody>
+              </table>
             </div>
-          </el-upload>
-          <a v-if="duplicateFiles.length || fileChecks.some(check => !check.ok)" class="pc-review-files"
-            href="#profit-files" @click.prevent="scrollToSection('profit-files')">
-            {{ $platformText('有重复或未识别的文件，查看已选文件') }}
-          </a>
-          <table v-if="config && monthTokens" class="pc-matrix">
-            <thead><tr>
-              <th scope="col">{{ $platformText('报表单位') }}</th>
-              <th scope="col">{{ $platformText('上月') }} · {{ monthTokens.prevPeriod }}</th>
-              <th scope="col">{{ $platformText('本月') }} · {{ monthTokens.period }}</th>
-            </tr></thead>
-            <tbody>
-              <tr v-for="row in reportChecklist" :key="row.label">
-                <th scope="row">{{ row.label }}</th>
-                <td v-for="(key, index) in row.keys" :key="index">
-                  <span v-if="!key">{{ $platformText('无需上传') }}</span>
-                  <span v-else class="pc-state" :class="{ ready: fileCounts.has(key), pending: uploadedCount && !fileCounts.has(key) }">
-                    {{ fileCounts.has(key) ? $platformText('已上传') : $platformText('待上传') }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
+            <p class="pc-hint">{{ $platformText('四地源报表') }} .xls　·　{{ $platformText('印尼汇总表') }} .xlsx / .xlsm</p>
+          </section>
+          <details class="pc-card pc-panel">
+            <summary>{{ $platformText('财务手工比对版') }} · {{ $platformText('选填') }} ({{ referenceCount }} / {{ regions.length }})</summary>
+            <table class="pc-matrix">
+              <tbody><tr v-for="region in regions" :key="region.key">
+                <th scope="row">{{ region.label }}</th>
+                <td><ProfitFileSlot v-bind="slotProps('reference:' + region.key)"
+                  @choose="assign('reference:' + region.key, $event)" @remove="delete files['reference:' + region.key]" /></td>
+              </tr></tbody>
+            </table>
+          </details>
+        </div>
 
-        <div class="pc-side">
+        <div v-if="monthTokens" class="pc-side">
           <section class="pc-card pc-panel">
             <div class="pc-line">
               <h3>{{ $platformText('高管工资录入') }}</h3>
@@ -153,7 +109,7 @@
                     <th scope="row">{{ region.label }}</th>
                     <td v-for="field in salaryFields" :key="field.key">
                       <el-input-number v-model="execInputs[region.key][field.key]" :aria-label="region.label + ' ' + field.label"
-                        placeholder="—" :controls="false" :min="0" :disabled="running || !monthTokens" />
+                        placeholder="—" :disabled="running" :controls="false" :min="0" />
                     </td>
                   </tr>
                 </tbody>
@@ -164,39 +120,32 @@
           <section class="pc-card pc-panel pc-summary">
             <div class="pc-line">
               <h3>{{ $platformText('上报准备') }}</h3>
-              <strong v-if="monthTokens" role="status">{{ $platformText('必需报表已齐') }} {{ uploadedCount }} / {{ requiredData.size }}</strong>
+              <strong v-if="monthTokens" role="status">{{ $platformText('必需报表') }} {{ uploadedCount }} / {{ requiredData.size }}</strong>
             </div>
             <el-progress :percentage="requiredData.size ? Math.round(uploadedCount * 100 / requiredData.size) : 0" :show-text="false" />
-            <el-alert v-if="runError" type="error" :title="runError" :closable="false" show-icon />
-            <div class="pc-line pc-actions">
-              <a v-if="result" href="#profit-report-results" @click.prevent="scrollToSection('profit-report-results')">{{ $platformText('查看校验结果') }}</a>
-              <span v-else-if="!monthTokens">{{ $platformText('请先选择有效上报月份') }}</span>
-              <span v-else-if="missingDataFiles.length">{{ $platformText('还缺报表') }} {{ missingDataFiles.length }}
-                <template v-if="missingDataFiles.length <= 2"> · {{ missingDataFiles.join('、') }}</template>
-              </span>
-              <span v-else>{{ templatesReady ? $platformText('报表已齐，请核对工资口径后生成') : $platformText('模板未传齐') }}</span>
-              <el-button type="primary" :loading="running" :disabled="!canRun" @click="handleRun">
-                {{ running ? $platformText('执行中') : $platformText('生成结果') }}
-              </el-button>
+            <div v-for="group in progressGroups" :key="group.label" class="pc-line">
+              <span>{{ group.label }}</span><strong>{{ group.ready }} / {{ group.total }}</strong>
             </div>
+            <el-alert v-if="runError" :title="runError" type="error" :closable="false" show-icon />
+            <p v-if="invalidKeys.length" class="pc-hint pc-hint--warn">{{ $platformText('校验失败') }} · {{ invalidKeys.map(slotLabel).join('、') }}</p>
+            <div class="pc-actions">
+              <a v-if="result" href="#profit-report-results" @click.prevent="scrollToSection('profit-report-results')">{{ $platformText('查看校验结果') }}</a>
+              <span v-else-if="missingDataFiles.length">{{ $platformText('还缺报表') }} {{ missingDataFiles.length }} {{ missingDataFiles.length <= 2 ? missingDataFiles.join('、') : '' }}</span>
+              <span v-else>{{ templatesReady ? $platformText('报表已齐，请核对工资口径后生成') : $platformText('模板未传齐') }}</span>
+              <el-button type="primary" :loading="running" :disabled="!canRun" @click="review = true">{{ $platformText('核对并提交') }}</el-button>
+            </div>
+            <el-dialog v-model="review" :title="$platformText('核对上报文件')" width="min(600px, 92vw)" append-to-body>
+              <p>{{ $platformText('文件归属由上传位置决定，请核对地区和月份。') }}</p>
+              <div v-for="key in reviewKeys" :key="key" class="pc-review">
+                <span>{{ slotLabel(key) }}</span><b>{{ files[key]?.name }}</b>
+              </div>
+              <template #footer>
+                <el-button @click="review = false">{{ $platformText('取消') }}</el-button>
+                <el-button type="primary" :disabled="!canRun" @click="handleRun">{{ $platformText('生成结果') }}</el-button>
+              </template>
+            </el-dialog>
           </section>
         </div>
-        <section v-if="files.length" id="profit-files" tabindex="-1" class="pc-card pc-panel pc-file-list">
-          <h3>{{ $platformText('已选文件') }} · {{ files.length }}</h3>
-          <ul>
-            <li v-for="(file, index) in files" :key="index">
-              <div class="pc-file-main">
-                <span class="pc-file-name">{{ file.name }}</span>
-                <span class="pc-file-msg" :class="fileChecks[index]?.ok === false ? 'is-bad' : 'is-ok'">{{ fileChecks[index]?.message }}</span>
-              </div>
-              <el-button link type="primary" :disabled="running" :aria-label="$platformText('移除')" @click="removeFile(index)">{{ $platformText('移除') }}</el-button>
-            </li>
-          </ul>
-          <el-button class="pc-clear" link :disabled="running" @click="files.splice(0)">{{ $platformText('清空') }}</el-button>
-          <p v-if="duplicateFiles.length" class="pc-hint pc-hint--warn">
-            {{ $platformText('重复上传，仅取第一份') }}：{{ duplicateFiles.join('；') }}
-          </p>
-        </section>
       </template>
     </div>
 
@@ -209,6 +158,20 @@
       </div>
       <p v-if="downloadError" class="pc-hint pc-hint--warn" role="status">{{ downloadError }}</p>
 
+      <section v-if="result.output_audits?.length" class="pc-card pc-panel">
+        <h3>{{ $platformText('最终简表复核') }}</h3>
+        <div v-for="audit in result.output_audits" :key="audit.region">
+          <p class="pc-hint">
+            {{ audit.region }} · {{ audit.count }} {{ $platformText('项检查') }}
+            <span :class="audit.issues.length ? 'is-bad' : 'is-ok'">
+              {{ audit.issues.length ? $platformText('未通过') : $platformText('通过') }}
+            </span>
+          </p>
+          <ul v-if="audit.issues.length" class="pc-notes">
+            <li v-for="issue in audit.issues" :key="issue">{{ issue }}</li>
+          </ul>
+        </div>
+      </section>
       <section class="pc-card pc-table-card">
         <div class="pc-card-head"><h3 class="pc-card-title">{{ $platformText('校验项') }}</h3></div>
         <table class="pc-table">
@@ -283,8 +246,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import ModuleTitle from '../components/ModuleTitle.vue'
-import { CircleCheck, Document, Download, TrendCharts, Upload, UploadFilled } from '@element-plus/icons-vue'
-import type { UploadFile, UploadInstance } from 'element-plus'
+import { CircleCheck, Document, Download, TrendCharts, Upload } from '@element-plus/icons-vue'
+import ProfitFileSlot from '../components/ProfitFileSlot.vue'
+import { ElMessage } from 'element-plus'
 import { platformText } from '../platformLocale'
 import { downloadBlob } from '../services/api'
 import {
@@ -295,9 +259,7 @@ import {
   type ProfitCenterTemplateSlot,
 } from '../services/profitCenter'
 
-const uploadRef = ref<UploadInstance>()
-const templateUploadRef = ref<UploadInstance>()
-const templateInput = ref<HTMLInputElement>()
+const review = ref(false)
 const config = ref<ProfitCenterConfig | null>(null)
 const configLoading = ref(true)
 const running = ref(false)
@@ -315,7 +277,7 @@ const result = ref<ProfitCenterRunResult | null>(null)
 const activeTab = ref<'data' | 'templates'>('data')
 const templates = ref<ProfitCenterTemplateSlot[]>([])
 const templateWorking = ref(false)
-const pendingTemplateKey = ref('')
+
 
 watch(() => config.value?.month, value => { if (value) month.value = value })
 const monthOptions = computed(() => {
@@ -327,19 +289,13 @@ const regions = computed(() => config.value?.regions ?? [])
 const execRegions = computed(() => regions.value.filter(region => region.has_exec_salary))
 const templatesReady = computed(() => regions.value.length > 0
   && regions.value.every(region => templates.value.some(slot => slot.key === region.key && slot.uploaded)))
-const allPassed = computed(() => (result.value?.checks ?? []).every(
-  check => !check.unverified && (check.pass || check.delta === 0)
-))
+const allPassed = computed(() => !!result.value
+  && result.value.checks.every(checkPassed)
+  && !result.value.output_audits?.some(audit => audit.issues.length))
 const filteredDiffs = computed(() => {
   const diffs = result.value?.diffs ?? []
   return diffFilter.value === 'all' ? diffs : diffs.filter(diff => !diff.match)
 })
-
-interface FileCheck {
-  ok: boolean
-  message: string
-  key?: string
-}
 
 const monthTokens = computed(() => {
   const m = /^(\d{4})-(\d{1,2})$/.exec(month.value.trim())
@@ -350,12 +306,6 @@ const monthTokens = computed(() => {
   const pad = (v: number) => String(v).padStart(2, '0')
   return { period: `${year}${pad(mon)}`, prevPeriod: `${year}${pad(mon - 1)}` }
 })
-
-// Filename keywords are data, not UI text: keep them as unicode escapes so the
-// text catalog checker does not pick them up as untranslated UI literals.
-const TEMPLATE_PREFIX = /^\u529e\u4e8b\u5904\u7b80\u8868/
-const INDONESIA_KEY = '\u7269\u6d41\u5370\u5c3c'
-const OUTSOURCING_KEY = '\u5916\u5305\u670d\u52a1\u6210\u672c'
 
 const requiredData = computed(() => {
   const tokens = monthTokens.value
@@ -387,9 +337,9 @@ const salaryFields = computed(() => [
 ] as const)
 
 // Drafts belong to this mounted view only. Never persist payroll or files in browser storage.
-interface Draft { files: File[]; salaries: Record<string, ExecSalaryTriple> }
+interface Draft { files: Record<string, File>; salaries: Record<string, ExecSalaryTriple> }
 const drafts = new Map<string, Draft>()
-const draft = ref<Draft>({ files: [], salaries: {} })
+const draft = ref<Draft>({ files: {}, salaries: {} })
 const files = computed(() => draft.value.files)
 const execInputs = computed(() => draft.value.salaries)
 const filledCount = computed(() => Object.values(execInputs.value).reduce(
@@ -397,7 +347,7 @@ const filledCount = computed(() => Object.values(execInputs.value).reduce(
 ))
 
 watch([() => monthTokens.value?.period, execRegions], ([period, offices]) => {
-  const current: Draft = (period ? drafts.get(period) : undefined) ?? { files: [], salaries: {} }
+  const current: Draft = (period ? drafts.get(period) : undefined) ?? { files: {}, salaries: {} }
   for (const office of offices) {
     current.salaries[office.key] ??= { month: null, accum: null, prev_accum: null }
   }
@@ -411,73 +361,49 @@ watch([draft, templates], () => {
   runError.value = ''
 }, { deep: true })
 
-const fileChecks = computed<FileCheck[]>(() => {
-  const tokens = monthTokens.value
-  return files.value.map(file => {
-    const name = file.name
-    const modernWorkbook = /\.xls[xm]$/i.test(name)
-    if (!file.size) return { ok: false, message: platformText('空文件，已忽略') }
-    if (regions.value.some(region => region.template === name)) {
-      return { ok: false, message: platformText('模板文件由模板管理统一维护，本次忽略') }
-    }
-    if (TEMPLATE_PREFIX.test(name) && modernWorkbook) {
-      const region = regions.value.find(item => name.includes(item.label))
-      return region
-        ? { ok: true, key: `reference:${region.key}`, message: `${region.label} ${platformText('财务手工比对版')}` }
-        : { ok: false, message: platformText('简表文件名未识别到地区，已忽略') }
-    }
-    if (name.includes(INDONESIA_KEY)) {
-      if (!modernWorkbook) {
-        return { ok: false, message: `${platformText('印尼汇总表需为')} .xlsx / .xlsm ${platformText('格式，已忽略')}` }
-      }
-      if (!tokens || !name.includes(tokens.period)) {
-        return { ok: false, message: tokens ? `${platformText('文件名月份应为')} ${tokens.period}` : platformText('请先选择有效上报月份') }
-      }
-      return { ok: true, key: 'indonesia', message: platformText('印尼汇总表') }
-    }
-    const region = regions.value.find(item => name.includes(item.report_stem))
-    if (region) {
-      if (!tokens) return { ok: false, message: platformText('请先选择有效上报月份') }
-      const period = [tokens.period, tokens.prevPeriod].find(token => name.includes(token))
-      if (!period) {
-        return { ok: false, message: `${platformText('文件名月份应为')} ${tokens.prevPeriod} / ${tokens.period}` }
-      }
-      const role = period === tokens.period ? platformText('本月源报表') : platformText('上月源报表')
-      return { ok: true, key: `${region.key}:${period}`, message: `${region.label} ${role}` }
-    }
-    if (name.includes(OUTSOURCING_KEY) && /\.xlsx$/i.test(name)) {
-      return { ok: false, message: platformText('外包成本表无需上传，模板缓存已含其数值') }
-    }
-    return { ok: false, message: platformText('无法识别，将被忽略') }
-  })
-})
-
-const fileCounts = computed(() => {
-  const counts = new Map<string, number>()
-  for (const check of fileChecks.value) {
-    if (check.key) counts.set(check.key, (counts.get(check.key) ?? 0) + 1)
+function slotLabel(key: string) {
+  const region = regions.value.find(item => key === 'reference:' + item.key)
+  return requiredData.value.get(key) ?? (region?.label + ' · ' + platformText('财务手工比对版'))
+}
+function extensions(key: string) {
+  return key === 'indonesia' || key.startsWith('reference:') ? '.xlsx,.xlsm' : '.xls'
+}
+function fileError(key: string, file = files.value[key]) {
+  if (!file) return ''
+  if (!file.size) return platformText('空文件')
+  if (!extensions(key).split(',').some(ext => file.name.toLowerCase().endsWith(ext))) {
+    return platformText('需使用') + ' ' + extensions(key).replace(',', ' / ')
   }
-  return counts
-})
-
-const duplicateFiles = computed(() => {
-  const duplicates = new Map<string, string>()
-  for (const check of fileChecks.value) {
-    if (check.key && (fileCounts.value.get(check.key) ?? 0) > 1) {
-      duplicates.set(check.key, requiredData.value.get(check.key) ?? check.message)
-    }
+  return ''
+}
+function slotProps(key: string) {
+  return { file: files.value[key], error: fileError(key), accept: extensions(key), label: slotLabel(key), disabled: running.value }
+}
+function assign(key: string, file: File) {
+  const error = fileError(key, file)
+  if (error && files.value[key] && !fileError(key)) {
+    ElMessage.warning(error + ' · ' + platformText('已保留原文件'))
+    return
   }
-  return [...duplicates.values()]
+  files.value[key] = file
+}
+const referenceKeys = computed(() => regions.value.map(r => 'reference:' + r.key))
+const referenceCount = computed(() => referenceKeys.value.filter(k => files.value[k] && !fileError(k)).length)
+const reviewKeys = computed(() => [...requiredData.value.keys(), ...referenceKeys.value.filter(k => files.value[k])])
+const invalidKeys = computed(() => reviewKeys.value.filter(k => fileError(k)))
+const missingDataFiles = computed(() => [...requiredData.value].filter(([k]) => !files.value[k]).map(([, label]) => label))
+const ready = (key: string) => files.value[key] && !fileError(key)
+const uploadedCount = computed(() => [...requiredData.value.keys()].filter(ready).length)
+const progressGroups = computed(() => {
+  const group = (label: string, keys: string[]) => ({ label, ready: keys.filter(ready).length, total: keys.length })
+  return [
+    group(platformText('上月源报表'), regions.value.map(r => r.key + ':' + monthTokens.value?.prevPeriod)),
+    group(platformText('本月源报表'), regions.value.map(r => r.key + ':' + monthTokens.value?.period)),
+    group(platformText('印尼汇总表'), ['indonesia']),
+    { label: platformText('简表模板'), ready: templates.value.filter(t => t.uploaded).length, total: regions.value.length },
+  ]
 })
-
-const missingDataFiles = computed(() => [...requiredData.value]
-  .filter(([key]) => !fileCounts.value.has(key))
-  .map(([, message]) => message),
-)
-
-const uploadedCount = computed(() => requiredData.value.size - missingDataFiles.value.length)
-const canRun = computed(() => !!config.value && !!monthTokens.value
-  && templatesReady.value
+const canRun = computed(() => !!monthTokens.value && templatesReady.value && !invalidKeys.value.length
   && !missingDataFiles.value.length && !templateWorking.value && !running.value)
 
 function scrollToSection(id: string) {
@@ -486,19 +412,11 @@ function scrollToSection(id: string) {
   section?.scrollIntoView({ block: 'start' })
 }
 
-function handleFileChange(uploadFile: UploadFile) {
-  const raw = uploadFile.raw
-  if (raw) files.value.push(raw)
-  uploadRef.value?.clearFiles()
-}
-function removeFile(index: number) {
-  files.value.splice(index, 1)
-}
 function formatNumber(value: number) {
   return Number(value ?? 0).toLocaleString('en-US')
 }
 function checkPassed(check: ProfitCenterCheck) {
-  return !check.unverified && (check.pass || check.delta === 0)
+  return !check.unverified && check.pass
 }
 function checkStatusClass(check: ProfitCenterCheck) {
   if (check.unverified) return 'is-pending'
@@ -539,7 +457,7 @@ async function refreshTemplates() {
   }
 }
 
-async function doUploadTemplates(list: File[], targetKey?: string) {
+async function doUploadTemplates(list: File[], targetKey: string) {
   if (!list.length || templateWorking.value || running.value) return
   errorMessage.value = ''
   templateWorking.value = true
@@ -550,26 +468,6 @@ async function doUploadTemplates(list: File[], targetKey?: string) {
   } finally {
     templateWorking.value = false
   }
-}
-
-function handleTemplateChange(_uploadFile: UploadFile, uploadFiles: UploadFile[]) {
-  const filesToUpload = uploadFiles.flatMap(file => file.raw ? [file.raw] : [])
-  templateUploadRef.value?.clearFiles()
-  void doUploadTemplates(filesToUpload)
-}
-
-function pickTemplate(key: string) {
-  pendingTemplateKey.value = key
-  templateInput.value?.click()
-}
-
-function onTemplatePicked(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  const targetKey = pendingTemplateKey.value
-  pendingTemplateKey.value = ''
-  input.value = ''
-  if (file && targetKey) void doUploadTemplates([file], targetKey)
 }
 
 async function handleRemoveTemplate(key: string) {
@@ -586,6 +484,7 @@ async function handleRemoveTemplate(key: string) {
 
 async function handleRun() {
   if (!canRun.value) return
+  review.value = false
   runError.value = ''
   downloadError.value = ''
   result.value = null
@@ -637,33 +536,24 @@ onMounted(() => {
 <style scoped>
 .pc-shell { padding: 16px 32px 48px; }
 .pc-alert { margin-bottom: 20px; }
-.pc-config { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px 18px; }
+.pc-config { display: grid; grid-template-columns: minmax(0, 1fr) minmax(381px, 32%); gap: 16px 18px; }
 .pc-config > .pc-card:not(.pc-reports) { grid-column: 1 / -1; }
 .pc-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .pc-card-head { padding: 16px 22px; border-bottom: 1px solid var(--border); }
 .pc-card-head--row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .pc-card-title { margin: 0; font-size: 15px; font-weight: 650; color: var(--el-text-color-primary); }
 .pc-card-body { padding: 22px; }
-.pc-upload :deep(.el-upload) { width: 100%; }
-.pc-upload :deep(.el-upload-dragger) {
-  min-height: 170px; padding: 24px; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; border: 1px dashed #94baf3;
-  border-radius: 8px; background: #f8fbff;
-  transition: background-color 160ms ease, border-color 160ms ease;
-}
-.pc-upload :deep(.el-upload-dragger:hover) { background: #edf5fd; border-color: #0066cc; }
-.pc-upload-icon { color: #0066cc; font-size: 38px; }
-.pc-upload-text { margin-top: 12px; font-size: 15px; font-weight: 600; }
-.pc-upload-tip { margin-top: 8px; color: var(--ink-muted); font-size: 13px; }
-.pc-subhead { margin: 20px 0 10px; font-size: 13px; font-weight: 600; color: #465566; }
-.pc-file-list ul, .pc-required ul, .pc-notes { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.9; color: var(--el-text-color-regular); }
-.pc-file-list ul { padding-left: 0; list-style: none; }
-.pc-file-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
-.pc-file-name { overflow-wrap: anywhere; }
-.pc-file-main { flex: 1; min-width: 0; }
-.pc-file-msg { display: block; font-size: 12px; font-weight: 400; }
+.pc-notes { margin: 0; font-size: 13px; line-height: 1.9; color: var(--el-text-color-regular); }
+.pc-uploads { min-width: 610px; }
+.pc-uploads th:first-child { width: 18%; }
+.pc-templates { min-width: 540px; }
+.pc-templates th:first-child, details th { width: 24%; }
+.pc-templates th:last-child { width: 25%; }
+.pc-uploads td, .pc-templates td { padding: 9px 6px; }
+.pc-uploads thead th:last-child { color: #066acf; }
+.pc-review { display:grid; grid-template-columns: 1fr 1fr; gap:12px; padding:8px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+summary { cursor:pointer; font-weight:600; }
 .pc-empty { padding: 8px 0; margin: 0; color: var(--ink-muted); font-size: 13px; }
-.pc-clear { margin-top: 10px; }
 .pc-hint { margin: 14px 0 0; color: var(--ink-muted); font-size: 13px; line-height: 1.6; }
 .pc-hint--first { margin: 0 0 16px; }
 .pc-hint--warn { color: #c0392b; }
@@ -677,37 +567,31 @@ onMounted(() => {
 .pc-ready, .pc-missing { margin-inline-start: auto; }
 .pc-ready { gap: 5px; color: #21724f; }
 .pc-ready .el-icon { font-size: 17px; }
-.pc-missing, .pc-state.pending { color: #995006; }
+.pc-missing { color: #995006; }
 .pc-panel { padding: 20px 22px; }
 .pc-panel h3 { color: var(--el-text-color-primary); font-size: 17px; font-weight: 650; margin: 0; }
 .pc-line { justify-content: space-between; margin-bottom: 16px; }
-.pc-reports .pc-upload :deep(.el-upload-dragger) { flex-direction: row; gap: 14px; min-height: 78px; padding: 12px; text-align: start; }
-.pc-reports .pc-upload-icon { font-size: 30px; }
-.pc-reports .pc-upload-text { margin: 0; color: var(--el-color-primary); font-size: 14px; }
-.pc-reports .pc-upload-tip { font-size: 12px; margin-top: 3px; }
-.pc-review-files { display: block; margin-top: 10px; font-size: 13px; color: #995006; }
 .pc-reports .pc-matrix { margin-top: 16px; }
 .pc-matrix { width: 100%; border-spacing: 0; table-layout: fixed; text-align: start; }
 .pc-matrix th, .pc-matrix td { padding: 4px 12px; height: 49px; text-align: start; overflow-wrap: anywhere; }
 .pc-matrix thead th { background: #f5f7fa; font-weight: 550; color: #535e6e; height: 39px; }
 .pc-matrix tbody th { font-size: 14px; font-weight: 500; color: var(--el-text-color-primary); }
 .pc-matrix tbody tr + tr > * { border-top: 1px solid var(--border); }
-.pc-state::before { content: ''; display: inline-block; border: 1px solid #929dae; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; }
-.pc-state.ready { color: #21724f; }
-.pc-state.ready::before, .pc-state.pending::before { background: currentColor; border-color: currentColor; }
 .pc-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .pc-scroll { overflow-x: auto; }
 .pc-salary thead th:not(:first-child) { text-align: right; }
-.pc-salary thead th:first-child { width: 22%; }
+.pc-salary th { padding-inline: 3px; font-size: 12px; }
+.pc-salary tbody th { font-size: 13px; }
+.pc-salary thead th:first-child { width: 26%; }
 .pc-salary td { padding: 4px 5px; height: 56px; }
 .pc-salary .el-input-number { width: 100%; }
 .pc-salary :deep(.el-input__inner) { text-align: right; font-variant-numeric: tabular-nums; }
 .pc-salary :deep(.el-input__wrapper) { min-height: 36px; padding-inline: 9px; }
-.pc-summary { display: flex; flex: 1; flex-direction: column; }
+.pc-summary { order:-1; display: flex; flex-direction: column; }
 .pc-summary .el-progress { margin-bottom: 16px; }
-.pc-actions { padding-top: 16px; border-top: 1px solid var(--border); margin: auto 0 0; }
+.pc-actions { font-size:13px; color:var(--ink-muted); padding-top: 16px; border-top: 1px solid var(--border); margin: auto 0 0; }
 .pc-actions a { color: var(--el-color-primary); }
-.pc-actions .el-button { font-weight: 600; min-height: 38px; }
+.pc-actions .el-button { width:100%; margin-top:12px; font-weight: 600; min-height: 38px; }
 #profit-report-results { scroll-margin-top: 16px; }
 .pc-results { margin-top: 28px; display: flex; flex-direction: column; gap: 20px; }
 .pc-result-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -717,10 +601,6 @@ onMounted(() => {
 .pc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .pc-table th { padding: 12px 22px; background: #f5f7fa; text-align: left; font-weight: 600; color: #465566; white-space: nowrap; }
 .pc-table td { padding: 12px 22px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-regular); }
-.pc-template-table { margin-top: 20px; }
-.pc-template-actions { white-space: nowrap; }
-.pc-template-actions .el-button + .el-button { margin-left: 8px; }
-.pc-hidden-input { display: none; }
 .pc-num { font-variant-numeric: tabular-nums; }
 .pc-note { margin-top: 4px; color: var(--ink-muted); font-size: 12px; }
 .is-ok { color: #0066cc; font-weight: 600; }
@@ -732,12 +612,12 @@ onMounted(() => {
   .pc-panel { padding: 16px; }
   .pc-matrix th, .pc-matrix td { padding-inline: 5px; }
 }
-@media (max-width: 1000px) { .pc-config { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1090px) { .pc-config { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) {
   .pc-shell { padding: 20px 16px 36px; }
-  .pc-salary { min-width: 490px; }
+  .pc-salary { min-width: 334px; }
   .pc-ready, .pc-missing { margin-inline-start: 0; }
-  .pc-actions { flex-wrap: wrap; }
+  .pc-panel { padding: 12px; }
   .pc-table th, .pc-table td { padding: 10px 12px; }
 }
 </style>

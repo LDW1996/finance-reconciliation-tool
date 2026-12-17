@@ -118,11 +118,7 @@ def test_rule_formula_unknown_entries_return_none():
 
 
 def test_palu_2025_gross_net_profit_pulled_from_source_income_statement():
-    """帕鲁 2025 毛利(C)/净利润(I)从本月源报表「利润表」上年同期累计(F 列)自动取数。
-
-    回归 2026-11-11：此前 pl_skip 把 C/I 跳空（模板原值 0），财务要求改为自动取数。
-    公式结构与 9 月行模板公式一致：毛利 = 营业收入 F4 − 营业成本 F20，净利润 = F60。
-    """
+    """帕鲁上年同期当月毛利和净利润分别以两个月累计数相减。"""
     spec = next(r for r in REGIONS if r.key == "palu")
     assert "C" not in spec.pl_skip and "I" not in spec.pl_skip, "C/I 不应再被跳过"
     assert "C" in spec.pl_overrides and "I" in spec.pl_overrides
@@ -136,10 +132,13 @@ def test_palu_2025_gross_net_profit_pulled_from_source_income_statement():
     # 运行时把 {cur} 替换成当前月外链索引（10 月 = 11）
     c_rendered = _render_override(c, cur_col="L", prev_col="K", cur_link=11, prev_link=10)
     i_rendered = _render_override(i, cur_col="L", prev_col="K", cur_link=11, prev_link=10)
-    assert c_rendered == "=[11]利润表!$F$4-[11]利润表!$F$20"
-    assert i_rendered == "=[11]利润表!$F$60"
-    # 用 10 月源报表实测值回算：20,062,978,692 − 18,113,660,248 = 1,949,318,444
-    assert 20062978692 - 18113660248 == 1949318444
+    assert c_rendered == "=[11]利润表!$F$4-[11]利润表!$F$20-([10]利润表!$F$4-[10]利润表!$F$20)"
+    assert i_rendered == "=[11]利润表!$F$60-[10]利润表!$F$60"
+    from app.profit_center.recalc import _Ctx, _eval
+    ctx = _Ctx({}, {}, {}, {11: {"利润表": {"F4": 500, "F20": 220, "F60": 48}},
+                            10: {"利润表": {"F4": 350, "F20": 160, "F60": 30}}})
+    assert _eval(c_rendered[1:], "s", ctx) == 90
+    assert _eval(i_rendered[1:], "s", ctx) == 18
 
 
 
@@ -253,3 +252,80 @@ def test_label_column_returns_none_when_missing_or_no_sheet():
     book = _FakeBook("利润表", {2: ["", "", "本年累计"]})
     assert _label_column(book, "利润表", "上年同期累计") is None
     assert _label_column(book, "不存在", "上年同期累计") is None
+
+
+def test_history_cache_keeps_sheet_identity_and_recovers_saved_formula():
+    from app.profit_center.recalc import parse_link_caches
+    raw = _workbook_with_ext_formula("=[1]Sheet!$A$1")
+    data = inject_external_link(raw, "old.xls", ["Empty", "Sheet"],
+                                {"Sheet": {"B2": 7}}, 1)
+    import zipfile
+    def archive(parts):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as z:
+            for key, value in parts.items():
+                z.writestr(key, value)
+        return stream.getvalue()
+    parts = _zip_parts(data)
+    name = "xl/externalLinks/externalLink1.xml"
+    parts[name] = parts[name].replace(b'<sheetDataSet>', b'<sheetDataSet><sheetData sheetId="0"/>')
+    data = archive(parts)
+    sheet = "xl/worksheets/sheet1.xml"
+    parts[sheet] = re.sub(rb"<v\s*/>|<v></v>", b"<v>42</v>", parts[sheet])
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    fixed = ensure_link_cells(data, wb, archive(parts))
+    assert parse_link_caches(_zip_parts(fixed))[1]["Sheet"] == {"A1": 42, "B2": 7}
+
+
+def test_report_month_limits_and_cross_sheet_history():
+    from app.profit_center.engine import _limit_totals, _repair_palu_links
+    spec = next(r for r in REGIONS if r.key == "palu")
+    wb = openpyxl.Workbook()
+    main = wb.active
+    prior = wb.create_sheet("25年管理费用")
+    wb.create_sheet("2025年管理费用")
+    prior["K14"] = 70
+    prior["N14"] = "=SUM((B14:M14))"
+    prior["M14"] = 98
+    main["F29"] = "='2025年管理费用'!K14"
+    main["F28"] = 55
+    _limit_totals(prior, 14, "L", [], spec)
+    _repair_palu_links(main, prior, 30, [], spec)
+    assert prior["N14"].value == "=SUM(B14:L14)"
+    assert prior["M14"].value == 98
+    assert main["F29"].value == "='25年管理费用'!K14"
+    assert main["F28"].value == 55
+
+
+def test_expense_rules_by_period():
+    from app.profit_center.rules import expense_rules
+    for region, row in (("batam", 7), ("jakarta", 6)):
+        assert expense_rules(2026, 10, region) == ({}, {})
+        upper, prior = expense_rules(2026, 11, region)
+        assert "$D$13+" in upper[row] and "$D$14" in upper[row]
+        assert prior[6].count("{prev}") == prior[6].count("{cur}") == 2
+    assert "$D$10" in expense_rules(2026, 11, "semarang")[0][5]
+
+
+def test_prior_salary_uses_only_prior_year_history():
+    from app.profit_center.engine import prior_salary_formula
+    from app.profit_center.recalc import _Ctx, _eval
+    ctx = _Ctx({}, {("s", "B11"): 15, ("s", "C11"): 20, ("s", "E11"): 900}, {}, {})
+    assert _eval(prior_salary_formula(51, 3)[1:], "s", ctx) == 16
+    assert _eval(prior_salary_formula(15, 2)[1:], "s", ctx) == 0
+
+
+def test_palu_prior_month_details_and_subtotals():
+    from app.profit_center.recalc import _Ctx
+    spec = next(r for r in REGIONS if r.key == "palu")
+    formulas = {}
+    for row in range(2, 15):
+        value = rule_formula(spec, "mgmt2025", row, 4, 3, None, "H", "G",
+                             shift=ShiftRule(col_shift=2))
+        if value:
+            formulas["s", f"L{row}"] = value
+    ctx = _Ctx(formulas, {}, {}, {
+        4: {"管理费用表": {"H5": 80, "H6": 45, "H7": 7, "H13": 12, "H15": 8}},
+        3: {"管理费用表": {"G5": 21, "G6": 10, "G7": 5, "G13": 4, "G15": 1}},
+    })
+    assert [ctx.cell("s", f"L{n}") for n in (2, 3, 6, 7, 12, 13, 14)] == [35, 2, 8, 7, 52, 7, 59]

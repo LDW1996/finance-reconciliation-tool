@@ -13,6 +13,18 @@ from __future__ import annotations
 
 BASE_MONTH = 9
 
+# 帕鲁上年管理费用明细行 -> 两期管理费用表的对应科目行。
+PALU_PRIOR_ROWS = {
+    2: (6,), 3: (7, 8), 4: (10,), 5: (12,), 6: (13,), 7: (15,),
+    8: (26,), 9: (30,), 10: (11, 25),
+}
+PALU_PRIOR_FORMULAS = {
+    dest: "=" + "+".join(
+        f"[@MONTH]管理费用表![@MC]{row}-[@PREVMONTH]管理费用表![@PC]{row}"
+        for row in rows
+    ) for dest, rows in PALU_PRIOR_ROWS.items()
+}
+
 RULES: dict[str, dict] = {
     'batam': {
         'pl_row': 30,
@@ -200,16 +212,17 @@ RULES: dict[str, dict] = {
         13: '=J11+J12',
         },
         'pl': {
-        # C/I 属 config.pl_skip：引擎保留模板原值，不生成规则；
+        # C/I 由 config.pl_overrides 计算相邻两期累计差。
         # F 由 config.pl_overrides 指向本簿旧表 '25年管理费用' 的合计行
         'B': '=[@MONTH]收入成本表!$CJ$8',
         'E': '=J13',
         'H': '=[@MONTH]利润表!$C$60',
         },
         'mgmt2025': {
-        # 帕鲁只有源报表层面的「上年同期累计」合计，没有分科目明细，
-        # 因此只生成旧表 '25年管理费用' 的合计行 14（明细留给财务手填）。
-        14: '=[@MONTH]管理费用表![@MC]5-[@PREVMONTH]管理费用表![@PC]5',
+        **PALU_PRIOR_FORMULAS,
+        12: '=SUM(J2:J11)',
+        13: '=[@MONTH]管理费用表![@MC]5-[@PREVMONTH]管理费用表![@PC]5-J12',
+        14: '=J12+J13',
         },
         'items': {
             'upper': {
@@ -237,3 +250,19 @@ RULES: dict[str, dict] = {
         },
     },
 }
+
+
+def expense_rules(year: int, month: int, region: str) -> tuple[dict, dict]:
+    """2026-11 起按财务新版简表归类。此前月份沿用原科目映射。"""
+    if (year, month) < (2026, 11):
+        return {}, {}
+    if region in ("batam", "jakarta"):
+        row = 7 if region == "batam" else 6
+        return (
+            {row: "=[{cur}]管理费用表!$D$13+[{cur}]管理费用表!$D$14"},
+            {6: "=[{cur}]管理费用表!${acc_cur}$13+[{cur}]管理费用表!${acc_cur}$14"
+                "-[{prev}]管理费用表!${acc_prev}$13-[{prev}]管理费用表!${acc_prev}$14"},
+        )
+    if region == "semarang":
+        return {5: "=[{cur}]管理费用!$D$10"}, {}
+    return {}, {}

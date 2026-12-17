@@ -37,7 +37,7 @@ def _tiny_xlsx(name: str) -> tuple[str, bytes]:
     return name, buf.getvalue()
 
 
-def _fake_engine(files, month, salaries, templates=None):
+def _fake_engine(files, month, salaries, templates=None, *, slots=None):
     return {
         "checks": [{"name": "净利润-2026", "scope": "当月", "sum": 1.0,
                     "benchmark": 1.0, "delta": 0.0, "pass": True, "note": ""}],
@@ -201,14 +201,15 @@ def test_templates_endpoints_over_http():
 
         other_region = next(region for region in REGIONS if region.key != "batam")
         other_name, other_data = _tiny_xlsx(other_region.template)
-        wrong_slot = client.post(
+        explicit_slot = client.post(
             "/api/profit-center/templates",
             headers=MUTATION_HEADERS,
             files={"files": (other_name, other_data)},
             data={"target_key": "batam"},
         )
-        assert wrong_slot.status_code == 400
-        assert pc_service.load_templates() == {"batam": data}
+        assert explicit_slot.status_code == 200
+        assert pc_service.list_templates()[0]["stored_name"] == other_name
+        assert pc_service.load_templates() == {"batam": other_data}
 
         replaced = client.post(
             "/api/profit-center/templates",
@@ -224,3 +225,40 @@ def test_templates_endpoints_over_http():
         batam = next(t for t in removed.json()["templates"]
                      if t["key"] == "batam")
         assert batam["uploaded"] is False
+
+
+def test_explicit_upload_slots_over_http(monkeypatch):
+    from app.profit_center import engine
+
+    pc_service.save_templates([_tiny_xlsx("123.xlsx")], target_key="batam")
+    assert pc_service.list_templates()[0]["stored_name"] == "123.xlsx"
+    for r in REGIONS[1:]:
+        pc_service.save_templates([_tiny_xlsx("123.xlsx")], target_key=r.key)
+    slots = [f"{r.key}:{p}" for r in REGIONS for p in ("202608", "202607")]
+    files = [("files", ("123.XLS", slot.encode())) for slot in slots]
+    slots += ["indonesia", "reference:batam"]
+    files += [("files", ("123.xlsx", b"summary")), ("files", ("123.xlsx", b"ref"))]
+
+    def inspect(inputs):
+        assert inputs.indonesia == b"summary"
+        assert inputs.references == {"batam": b"ref"}
+        assert len(inputs.reports) == 8
+        for (key, period), data in inputs.reports.items():
+            assert data == f"{key}:{period}".encode()
+        raise ProfitCenterError("已进入内容校验")
+
+    with TestClient(app) as client:
+        def submit(keys, uploads=files):
+            response = client.post("/api/profit-center/run", headers=MUTATION_HEADERS,
+                                   files=uploads, data={"month": "2026-08", "slots": keys})
+            assert response.status_code == 400
+            return response.json()["detail"]
+
+        assert "无法读取" in submit(slots)
+        monkeypatch.setattr(engine, "validate_inputs", inspect)
+        assert submit(slots) == "已进入内容校验"
+        assert "独立" in submit(slots[:-1])
+        assert "独立" in submit([slots[1], *slots[1:]])
+        assert "位置或月份" in submit(["batam:202606", *slots[1:]])
+        assert "缺少源报表" in submit(slots[1:], files[1:])
+        assert "需为 .xls" in submit(slots, [files[-1], *files[1:]])

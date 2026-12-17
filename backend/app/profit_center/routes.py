@@ -70,6 +70,7 @@ def remove_template(key: str):
 async def run(
     files: list[UploadFile] = File(...),
     month: str = Form(""),
+    slots: list[str] | None = Form(None),
     exec_salaries: str = Form("{}"),
 ):
     payloads: list[tuple[str, bytes]] = []
@@ -79,7 +80,7 @@ async def run(
             check_excel_archive(data)
             payloads.append((upload.filename or "", data))
         salaries = parse_exec_salaries(exec_salaries)
-        result = await run_in_threadpool(run_job, payloads, month, salaries)
+        result = await run_in_threadpool(run_job, payloads, month, salaries, slots)
     except ProfitCenterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:

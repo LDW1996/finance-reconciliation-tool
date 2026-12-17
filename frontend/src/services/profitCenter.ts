@@ -52,6 +52,7 @@ export interface ProfitCenterDiff {
 export interface ProfitCenterRunResult {
   job_id: string
   download_name: string
+  output_audits?: { region: string; count: number; issues: string[] }[]
   checks: ProfitCenterCheck[]
   diffs: ProfitCenterDiff[]
   warnings: string[]
@@ -75,9 +76,12 @@ export const profitCenterApi = {
   },
   deleteTemplate: async (key: string) =>
     (await client.delete<{ templates: ProfitCenterTemplateSlot[] }>(`/templates/${encodeURIComponent(key)}`)).data.templates,
-  run: async (files: File[], month: string, execSalaries: Record<string, { month: number | null; accum: number | null; prev_accum: number | null }>) => {
+  run: async (files: Record<string, File>, month: string, execSalaries: Record<string, { month: number | null; accum: number | null; prev_accum: number | null }>) => {
     const form = new FormData()
-    for (const file of files) form.append('files', file)
+    for (const [slot, file] of Object.entries(files)) {
+      form.append('slots', slot)
+      form.append('files', file)
+    }
     form.append('month', month)
     form.append('exec_salaries', JSON.stringify(execSalaries))
     return (await client.post<ProfitCenterRunResult>('/run', form)).data

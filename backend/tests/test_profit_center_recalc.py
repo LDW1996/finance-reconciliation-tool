@@ -144,3 +144,16 @@ def test_sheet_parts_maps_names_to_xml():
     assert mapping["2026年"].startswith("xl/worksheets/")
     assert mapping["25年管理费用"].startswith("xl/worksheets/")
     assert all(p in parts for p in mapping.values())
+
+
+def test_double_parentheses_range_and_excel_half_rounding():
+    ctx = _ctx(constants={("s", "B2"): 7, ("s", "L2"): 12})
+    assert _eval("SUM((B2:M2))", "s", ctx) == 19
+    assert _eval("ROUND(22.5,0)", "s", ctx) == 23
+    assert _eval("ROUND(-22.5,0)", "s", ctx) == -23
+    assert _eval("ROUND(1.005,2)", "s", ctx) == 1.01
+
+
+def test_cleared_input_never_contributes_stale_template_value():
+    ctx = _ctx(snapshot={("s", "A1"): 80}, constants={("s", "A2"): 9})
+    assert _eval("SUM(A1:A2)", "s", ctx) == 9

@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from decimal import Decimal, ROUND_HALF_UP
 from xml.etree import ElementTree as ET
 
 from openpyxl.utils import column_index_from_string, get_column_letter
@@ -82,8 +83,7 @@ class _Ctx:
                 return _num_or_none(self.snapshot.get(key))
         if key in self.constants:
             return _num_or_none(self.constants[key])
-        if key in self.snapshot:
-            return _num_or_none(self.snapshot[key])
+        # 已被明确清空的模板单元格不可重新取旧缓存。仅不支持的公式可回退。
         return 0.0  # 空白格按 Excel 语义参与运算即为 0
 
     def external(self, idx: int, sheet: str, coord: str) -> float:
@@ -212,10 +212,13 @@ class _Parser:
             digits = _eval(args[1], self.sheet, self.ctx)
             if value is None or digits is None:
                 return None
-            return round(value, int(digits))
+            return float(Decimal(str(value)).quantize(Decimal(1).scaleb(-int(digits)), rounding=ROUND_HALF_UP))
         raise Unsupported(f"不支持的函数 {name}")
 
     def range_sum(self, part: str) -> float:
+        part = part.strip()
+        while part.startswith("(") and part.endswith(")"):
+            part = part[1:-1].strip()
         head, tail = part.split(":", 1)
         sheet = self.sheet
         head_sheet = _SHEET_REF.match(head) if "!" in head else None

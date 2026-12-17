@@ -133,7 +133,9 @@ def save_templates(files: list[tuple[str, bytes]], *, target_key: str | None = N
         name = PurePosixPath(str(raw_name).replace("\\", "/")).name
         if not data:
             continue
-        key = _match_template(name)
+        if target_key is not None and not name.lower().endswith(".xlsx"):
+            raise ProfitCenterError("简表模板需为 .xlsx 格式")
+        key = target_key if target_key is not None else _match_template(name)
         if not key or key in matched:
             unmatched.append(name)
             continue
@@ -145,8 +147,6 @@ def save_templates(files: list[tuple[str, bytes]], *, target_key: str | None = N
         )
     if not matched:
         raise ProfitCenterError("请选择要上传的模板文件")
-    if target_key is not None and target_key not in matched:
-        raise ProfitCenterError(f"文件名与所选地区「{target.label}」不符，请选择该地区的简表模板")
     for key, (name, data) in matched.items():
         if len(data) > MAX_TEMPLATE_BYTES:
             raise ProfitCenterError(f"{name} 超过 20 MB，模板文件异常")
@@ -246,7 +246,7 @@ def parse_exec_salaries(raw: str | None) -> dict:
 
 
 def run_job(files: list[tuple[str, bytes]], month: str | None,
-            exec_salaries: dict[str, float] | None = None) -> dict:
+            exec_salaries: dict | None = None, slots: list[str] | None = None) -> dict:
     """同步执行引擎（route 通过 run_in_threadpool 调用），返回前端契约字段。
 
     注意：结果包本身不通过 JSON 返回，只返回 job_id 供 /download 取回。
@@ -262,7 +262,7 @@ def run_job(files: list[tuple[str, bytes]], month: str | None,
         raise ProfitCenterError("本批文件合计超过 200 MB，请拆分后重试")
 
     payload = run_engine(files, month or default_month(),
-                         exec_salaries or {}, load_templates())
+                         exec_salaries or {}, load_templates(), slots=slots)
     zip_bytes = payload.pop("zip_bytes")
     job_id = uuid.uuid4().hex
     with _lock:

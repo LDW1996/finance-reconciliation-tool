@@ -209,22 +209,19 @@ REGIONS: tuple[RegionSpec, ...] = (
             10: "=[{cur}]管理费用表!$D$11+[{cur}]管理费用表!$D$25",
         },
         pl_row=27,
-        # C（毛利-2025）/ I（净利润-2025）由引擎从本月源报表「利润表」的
-        # 「上年同期累计」列（F 列）自动取数，与 9 月行模板公式一致：
-        #   毛利 = 营业收入 F4 − 营业成本 F20，净利润 = 净利润 F60。
-        # F（管理费用-2025）模板 10 月行没有，由 pl_overrides 指向本簿旧表合计行。
+        # 利润表 F 列是上年同期累计，月度简表取相邻两期累计差。
         pl_skip=frozenset(),
         pl_overrides={
             "F": "='25年管理费用'!{pl_col}14",
-            "C": "=[{cur}]利润表!$F$4-[{cur}]利润表!$F$20",
-            "I": "=[{cur}]利润表!$F$60",
+            "C": "=[{cur}]利润表!$F$4-[{cur}]利润表!$F$20-([{prev}]利润表!$F$4-[{prev}]利润表!$F$20)",
+            "I": "=[{cur}]利润表!$F$60-[{prev}]利润表!$F$60",
         },
         # 旧表 '25年管理费用' 才是财务在用的（列=月份、行2..8 明细、行14 合计）；
-        # '2025年管理费用' 是空壳副表。源报表只提供上年同期累计合计，无分区明细，
-        # 因此只填合计行 14，明细行留给财务按需手填。
+        # 从两期上年同期累计差额生成明细及人工小计。
         fill_mgmt2025=True,
         mgmt2025_sheet="25年管理费用",
-        mgmt2025_labour_row=1,
+        mgmt2025_labour_row=12,
+        mgmt2025_skip=frozenset({11}),
         mgmt2025_total_row=14,
         history_round=frozenset({("prev", 21), ("prev", 22), ("prev", 23), ("prev", 24)}),
         history_hard=frozenset(),
@@ -256,9 +253,9 @@ def config_payload(month: str | None = None) -> dict:
         ],
         "required_files": [
             "四地 {上月YYYYMM} + {本月YYYYMM} 财务报表 (.XLS)",
-            "财务报表-物流印尼{本月YYYYMM}.XLSX",
+            "印尼汇总表 {本月YYYYMM} (.xlsx / .xlsm)",
         ],
-        "required_files_sample": f"样例：上报 {current} 时 → 四地 {prev_period} + {period} 财务报表（.XLS）、财务报表-物流印尼{period}.XLSX",
+        "required_files_sample": f"样例：上报 {current} 时 → 四地 {prev_period} + {period} 财务报表（.XLS）、印尼汇总表 {period}（.xlsx / .xlsm），文件名不限",
         "templates_note": "4 份办事处简表模板不随每月上传，请在「模板管理」一次性上传保存",
         "optional_reference": "可同时上传财务手工填好的版本，工具会做逐格复现比对",
         "output": "公式版结果包 ZIP（4 份 xlsx + 取数明细 + 双口径校验报告 + 复现比对报告）",
