@@ -306,7 +306,16 @@ def assert_excel_isolation() -> None:
 
 
 def platform_login(accounts, role):
-    response = SESSION.post(APP_URL+'/api/platform/login', json={'username':role,'password':accounts[role]})
+    started = time.monotonic()
+    try:
+        response = SESSION.post(
+            APP_URL + '/api/platform/login',
+            json={'username': role, 'password': accounts[role]},
+            # The server allows up to 60s for mail runtime transitions.
+            timeout=httpx.Timeout(5.0, read=75.0),
+        )
+    finally:
+        print(f"Platform login role={role} elapsed={time.monotonic() - started:.2f}s", flush=True)
     if response.status_code != 200 or response.json().get('role') != role:
         raise AssertionError('Platform login failed for role '+role)
 
@@ -326,6 +335,7 @@ def assert_platform_roles(accounts):
 def main() -> int:
     global SESSION
     excel_only='--excel-only' in sys.argv
+    fast = '--fast' in sys.argv and not excel_only
     exe_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("dist") / "财务综合业务平台.exe"
     if not exe_path.exists():
         raise FileNotFoundError(exe_path)
@@ -344,14 +354,15 @@ def main() -> int:
     startup_log=(diagnostics/'startup.log').resolve()
     startup_log.write_text('',encoding='utf-8')
     process_env={**os.environ,'FINANCE_RECONCILE_STARTUP_LOG':str(startup_log)}
-    with tempfile.TemporaryDirectory(prefix='finance-bundle-probe-') as probe_dir:
-        report=Path(probe_dir)/'probe.json'
-        checked=subprocess.run([str(exe_path),'--verify-bundle',str(report)],timeout=90,env=process_env)
-        if not report.exists():raise AssertionError('Frozen runtime probe did not produce a report')
-        result=json.loads(report.read_text(encoding='utf-8'))
-        (diagnostics/'probe.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
-        if checked.returncode or not result.get('ok'):
-            raise AssertionError(f'Frozen runtime components failed: {result}\n{startup_log.read_text(encoding="utf-8",errors="replace")[-24000:]}')
+    if not fast:
+        with tempfile.TemporaryDirectory(prefix='finance-bundle-probe-') as probe_dir:
+            report=Path(probe_dir)/'probe.json'
+            checked=subprocess.run([str(exe_path),'--verify-bundle',str(report)],timeout=90,env=process_env)
+            if not report.exists():raise AssertionError('Frozen runtime probe did not produce a report')
+            result=json.loads(report.read_text(encoding='utf-8'))
+            (diagnostics/'probe.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+            if checked.returncode or not result.get('ok'):
+                raise AssertionError(f'Frozen runtime components failed: {result}\n{startup_log.read_text(encoding="utf-8",errors="replace")[-24000:]}')
 
     sandbox = tempfile.TemporaryDirectory(prefix='finance-exe-smoke-')
     app_env={**process_env,'FINANCE_RECONCILE_DATA_DIR':sandbox.name}
@@ -367,6 +378,10 @@ def main() -> int:
             except (ValueError, TypeError):
                 raise RuntimeError("PLATFORM_SMOKE_ACCOUNTS must provide the four build account passwords") from None
             SESSION=httpx.Client(headers={"X-Finance-Local":"1"})
+            if fast:
+                platform_login(accounts, "excel")
+                print("Fast EXE smoke passed: health, frontend and Excel login.", flush=True)
+                return 0
             assert_platform_roles(accounts)
         if excel_only:
             assert_excel_isolation()

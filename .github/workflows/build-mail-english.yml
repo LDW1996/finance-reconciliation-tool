@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       fast_build:
-        description: "快速打包：复用同一提交已通过的 Windows Tests；仍检查 EXE 启动"
+        description: "快速打包：检查启动、页面和单账号登录，上传前核验同一提交的 Windows Tests"
         required: true
         default: true
         type: boolean

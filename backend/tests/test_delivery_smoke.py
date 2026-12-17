@@ -130,3 +130,37 @@ def test_full_smoke_cleanup_retries_windows_file_lock(tmp_path,monkeypatch):
     monkeypatch.setattr(module.time,'monotonic',lambda:next(ticks))
     module.cleanup_test_directory(types.SimpleNamespace(cleanup=locked),tmp_path,failed=True)
     assert 'PermissionError' in (tmp_path/'cleanup.log').read_text()
+
+
+def test_fast_smoke_only_checks_startup_frontend_and_excel_login(tmp_path, monkeypatch):
+    import httpx
+    import json
+    import sys
+    from unittest.mock import Mock
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'packaging'))
+    import smoke_windows_exe as smoke
+    monkeypatch.chdir(tmp_path)
+    exe = tmp_path / "app.exe"
+    exe.touch()
+    monkeypatch.setattr(sys, 'argv', ['smoke', str(exe), '--fast'])
+    monkeypatch.setenv('PLATFORM_SMOKE_ACCOUNTS', json.dumps(
+        dict.fromkeys(('excel', 'mail', 'ilog', 'full'), 'dummy')))
+    monkeypatch.setattr(smoke, 'api_get', Mock(side_effect=httpx.ConnectError('not started')))
+    calls = []
+    for name in ('start_test_process', 'wait_for_health', 'assert_frontend_served', 'stop_process_tree'):
+        monkeypatch.setattr(smoke, name, lambda *a, step=name, **kw: calls.append(step))
+    for name in ('assert_platform_roles', 'assert_ilog_local_services', 'assert_mail_local_services', 'assert_excel_flow'):
+        monkeypatch.setattr(smoke, name, Mock(side_effect=AssertionError(name)))
+
+    def respond(request):
+        assert request.url.path == '/api/platform/login'
+        assert request.extensions['timeout']['read'] == 75
+        calls.append(json.loads(request.content)['username'])
+        return httpx.Response(200, json={'role': 'excel'})
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(smoke.httpx, 'Client', lambda **kwargs: client)
+    assert smoke.main() == 0
+    assert calls == ['start_test_process', 'wait_for_health', 'assert_frontend_served', 'excel', 'stop_process_tree']
+    assert client.is_closed and smoke.SESSION is None

@@ -27,3 +27,13 @@ test('unavailable validation service fails closed',async()=>{
   await validate({github:{rest:{actions:{listWorkflowRuns:async()=>{throw new Error('unavailable')}}}},context:{repo:{},sha},core:{setFailed:text=>errors.push(text)}});
   assert.equal(errors.length,1);
 });
+test('parallel Windows tests must finish successfully before upload',async()=>{
+  let calls=0, waits=0, passed=false;
+  const github={rest:{actions:{listWorkflowRuns:async()=>({data:{workflow_runs:[
+    {head_sha:sha,event:'push',...(calls++ ? {status:'completed',conclusion:'success'} : {status:'in_progress'})}
+  ]}})}}};
+  const core={info(){},setFailed:assert.fail,summary:{addRaw(){return this},async write(){passed=true}}};
+  await validate({github,context:{repo:{},sha},core,sleep:async()=>{waits++}});
+  assert.equal(waits,1);
+  assert.equal(passed,true);
+});

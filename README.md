@@ -62,9 +62,9 @@ Windows `.exe` 需要在 Windows 电脑上构建。Mac 不能可靠直接交叉�
 
 推送到 `main` 时自动运行一次 `Windows Tests`，日常推送只跑测试，不会生成 EXE。需要交付时手动打包：
 
-1. 确认待打包提交的 `Windows Tests` 已通过。
+1. 推送至 main 会自动启动 `Windows Tests`，可立即开始打包。上传前如果测试仍在进行，最多再等 10 分钟。
 2. 在 GitHub 仓库进入 `Actions → Build Financial Platform → Run workflow`，选择对应的分支或引用。
-3. 保留默认勾选的「快速打包」。工作流会检查**同一提交**的 Windows 测试通过记录，复用该结果。缺少通过记录时，先等待或手动运行 `Windows Tests`。如果要在打包流程中重新跑全量测试，可以取消勾选。
+3. 默认勾选「快速打包」，可与同一提交的 Windows Tests 并行。快速模式只检查 EXE 启动、健康接口、前端和 Excel 账号登录，上传前核验同一提交的 Windows Tests 已通过。取消勾选会重跑全量测试、组件探测、四角色权限及业务冒烟测试。
 4. 两种模式都会构建 EXE，并对成品做冒烟测试。通过后，从该次运行的 `Artifacts` 下载「财务综合业务平台」。
 
 解压后得到：
